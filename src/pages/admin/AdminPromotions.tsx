@@ -1,7 +1,8 @@
 import React, {useState} from 'react';
 import {Calendar, Edit2, Eye, EyeOff, Gift, Percent, Plus, Trash2, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
-import {LoyaltyTierId, Promotion, PromotionType} from '../../types/pharmacy';
+import {LoyaltyTierId, Promotion, PromotionType, TargetAudience} from '../../types/pharmacy';
+import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {isPromotionCurrentlyActive, PROMOTION_TYPE_LABELS} from '../../utils/promotionsEngine';
 import {ConfirmModal} from '../../components/Shared';
 
@@ -29,6 +30,7 @@ interface PromoFormState {
   endDate: string;
   priority: string;
   active: boolean;
+  targetAudience: TargetAudience;
 }
 
 export function AdminPromotions() {
@@ -77,6 +79,7 @@ export function AdminPromotions() {
       endDate: nextMonth,
       priority: '10',
       active: true,
+      targetAudience: 'shared',
     });
   };
 
@@ -103,6 +106,7 @@ export function AdminPromotions() {
       endDate: p.endDate,
       priority: String(p.priority ?? 10),
       active: p.active,
+      targetAudience: p.targetAudience || 'shared',
     });
   };
 
@@ -138,6 +142,7 @@ export function AdminPromotions() {
       endDate: editing.endDate,
       priority: Number(editing.priority) || 1,
       active: editing.active,
+      targetAudience: editing.targetAudience,
     });
     setEditing(null);
   };
@@ -227,15 +232,20 @@ export function AdminPromotions() {
                       </p>
                     </div>
                   </div>
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap ${
-                      isLive
-                        ? 'bg-[#E6F4EF] text-[#1E6652]'
-                        : 'bg-[#EDF3F7] text-[#6C808F]'
-                    }`}
-                  >
-                    {isLive ? (isRtl ? 'نشط الآن' : 'Live') : promo.active ? (isRtl ? 'مجدول/منتهي' : 'Scheduled/Ended') : isRtl ? 'موقوف' : 'Paused'}
-                  </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap ${
+                        isLive
+                          ? 'bg-[#E6F4EF] text-[#1E6652]'
+                          : 'bg-[#EDF3F7] text-[#6C808F]'
+                      }`}
+                    >
+                      {isLive ? (isRtl ? 'نشط الآن' : 'Live') : promo.active ? (isRtl ? 'مجدول/منتهي' : 'Scheduled/Ended') : isRtl ? 'موقوف' : 'Paused'}
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#EDF5F9] text-[#1D6F8A] whitespace-nowrap">
+                      {AUDIENCE_LABELS[promo.targetAudience || 'shared'].ar}
+                    </span>
+                  </div>
                 </div>
 
                 <p className="text-xs text-[#536878] leading-relaxed">{promo.descriptionAr}</p>
@@ -359,6 +369,26 @@ export function AdminPromotions() {
                   onChange={(e) => setEditing({...editing, descriptionAr: e.target.value})}
                   className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#354B5C] mb-1">الفئة المستهدفة للعرض</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['shared', 'men', 'women'] as TargetAudience[]).map((aud) => (
+                    <button
+                      key={aud}
+                      type="button"
+                      onClick={() => setEditing({...editing, targetAudience: aud})}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors ${
+                        editing.targetAudience === aud
+                          ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                          : 'bg-[#F7FAFC] text-[#536878] border-[#DCE7EE]'
+                      }`}
+                    >
+                      {AUDIENCE_LABELS[aud].ar}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

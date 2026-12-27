@@ -45,6 +45,9 @@ const AdminLayout = lazy(() =>
 const AdminOverview = lazy(() =>
   import('./pages/admin/AdminOverview').then((m) => ({default: m.AdminOverview})),
 );
+const AdminStorefront = lazy(() =>
+  import('./pages/admin/AdminStorefront').then((m) => ({default: m.AdminStorefront})),
+);
 const AdminProducts = lazy(() =>
   import('./pages/admin/AdminProducts').then((m) => ({default: m.AdminProducts})),
 );
@@ -114,6 +117,7 @@ function AppShell() {
           <AdminLayout>
             <Suspense fallback={<RouteLoadingFallback />}>
               {adminSection === 'overview' && <AdminOverview />}
+              {adminSection === 'storefront' && <AdminStorefront />}
               {adminSection === 'products' && <AdminProducts />}
               {adminSection === 'categories' && <AdminCategories />}
               {adminSection === 'brands' && <AdminBrands />}

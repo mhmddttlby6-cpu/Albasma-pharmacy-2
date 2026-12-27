@@ -1,4 +1,5 @@
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
+import {DEFAULT_MEN_THEME, DEFAULT_WOMEN_THEME} from '../data/seedData';
 import {pharmacyRepository} from '../services/dataRepository';
 import {
   AdminSection,
@@ -23,6 +24,7 @@ import {
   ProductInquiry,
   PromoBanner,
   Promotion,
+  ShoppingMode,
   StockMovement,
 } from '../types/pharmacy';
 import {calculatePointsForAmount, computeLoyaltySnapshot, LoyaltySnapshot} from '../utils/loyaltyEngine';
@@ -55,6 +57,8 @@ interface CatalogFilterIntent {
 interface PharmacyContextValue {
   locale: Locale;
   setLocale: (loc: Locale) => void;
+  shoppingMode: ShoppingMode;
+  setShoppingMode: (mode: ShoppingMode) => void;
 
   // Navigation
   isAdmin: boolean;
@@ -205,6 +209,7 @@ function parseLocationPath(): {
     const seg = lower.replace(/^\/admin\/?/, '').split('/')[0] || 'overview';
     const valid: AdminSection[] = [
       'overview',
+      'storefront',
       'products',
       'categories',
       'brands',
@@ -299,6 +304,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [settings, setSettings] = useState<PharmacySettings>(initial.settings);
   const [cart, setCart] = useState<CartItem[]>(initial.cart);
   const [favorites, setFavorites] = useState<string[]>(initial.favorites);
+  const [shoppingMode, setShoppingModeState] = useState<ShoppingMode>(initial.shoppingMode);
 
   const [cartOpen, setCartOpen] = useState(false);
   const [cartBounceKey, setCartBounceKey] = useState(0);
@@ -370,11 +376,31 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   useEffect(() => {
     pharmacyRepository.save('favorites', favorites);
   }, [favorites]);
+  useEffect(() => {
+    pharmacyRepository.save('shoppingMode', shoppingMode);
+  }, [shoppingMode]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
     document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr';
   }, [locale]);
+
+  // Apply dynamic Men / Women coordinated CSS theme variables smoothly
+  useEffect(() => {
+    const palette =
+      shoppingMode === 'women'
+        ? settings.womenTheme || DEFAULT_WOMEN_THEME
+        : settings.menTheme || DEFAULT_MEN_THEME;
+    const root = document.documentElement;
+    root.dataset.shoppingMode = shoppingMode;
+    root.style.setProperty('--theme-primary', palette.primary);
+    root.style.setProperty('--theme-primary-hover', palette.primaryHover);
+    root.style.setProperty('--theme-soft', palette.soft);
+    root.style.setProperty('--theme-accent', palette.accent);
+    root.style.setProperty('--theme-accent-soft', palette.accentSoft);
+    root.style.setProperty('--theme-canvas-tint', palette.canvasTint);
+    root.style.setProperty('--theme-border-tint', palette.borderTint);
+  }, [shoppingMode, settings.menTheme, settings.womenTheme]);
 
   useEffect(() => {
     const onPop = () => {
@@ -596,6 +622,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const clearCatalogIntent = useCallback(() => setCatalogIntent({}), []);
   const setLocale = useCallback((loc: Locale) => setLocaleState(loc), []);
+  const setShoppingMode = useCallback((mode: ShoppingMode) => setShoppingModeState(mode), []);
 
   const markProductViewed = useCallback((productId: string) => {
     setRecentlyViewed((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 10));
@@ -1224,12 +1251,15 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setSettings(fresh.settings);
     setCart(fresh.cart);
     setFavorites(fresh.favorites);
+    setShoppingModeState(fresh.shoppingMode);
     notify('تمت استعادة البيانات التجريبية الافتراضية بنجاح.', 'success');
   }, [notify]);
 
   const value: PharmacyContextValue = {
     locale,
     setLocale,
+    shoppingMode,
+    setShoppingMode,
     isAdmin,
     customerRoute,
     adminSection,

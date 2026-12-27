@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {IMAGE_PRESETS} from '../../data/seedData';
-import {Category, Subcategory} from '../../types/pharmacy';
+import {Category, Subcategory, TargetAudience} from '../../types/pharmacy';
+import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {CategoryIcon, ConfirmModal} from '../../components/Shared';
 
 const ICON_OPTIONS = [
@@ -67,6 +68,7 @@ export function AdminCategories() {
       iconName: 'Package',
       image: IMAGE_PRESETS[0].url,
       accentTone: 'blue',
+      targetAudience: 'shared',
       order: sortedCategories.length + 1,
       active: true,
     });
@@ -231,6 +233,9 @@ export function AdminCategories() {
                       <span className="text-xs text-[#6C808F] tabular-nums">
                         ({count} {isRtl ? 'منتج' : 'items'})
                       </span>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EDF5F9] text-[#1D6F8A]">
+                        {AUDIENCE_LABELS[cat.targetAudience || 'shared'].ar}
+                      </span>
                       {!cat.active && (
                         <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#EDF3F7] text-[#6C808F]">
                           {isRtl ? 'مخفي' : 'Hidden'}
@@ -390,6 +395,26 @@ export function AdminCategories() {
                     <option value="blue">{isRtl ? 'أزرق طبي فاتح' : 'Light Medical Blue'}</option>
                     <option value="mint">{isRtl ? 'أخضر نعناعي هادئ' : 'Soft Mint Green'}</option>
                   </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#354B5C] mb-1">الفئة المستهدفة (رجال / نساء / مشترك)</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['shared', 'men', 'women'] as TargetAudience[]).map((aud) => (
+                    <button
+                      key={aud}
+                      type="button"
+                      onClick={() => setEditing({...editing, targetAudience: aud})}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors ${
+                        (editing.targetAudience || 'shared') === aud
+                          ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                          : 'bg-[#F7FAFC] text-[#536878] border-[#DCE7EE]'
+                      }`}
+                    >
+                      {AUDIENCE_LABELS[aud].ar}
+                    </button>
+                  ))}
                 </div>
               </div>
 

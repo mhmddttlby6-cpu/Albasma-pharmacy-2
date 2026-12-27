@@ -71,10 +71,10 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7FAFC] text-[#1E3140]">
+    <div className="theme-transition min-h-screen flex flex-col bg-[var(--theme-canvas-tint)] text-[#1E3140]">
       {/* Slim dismissible prototype notice + notifications access */}
       {bannerOpen && (
-        <div className="bg-[#EDF5F9] border-b border-[#DCE7EE] text-[#405868] text-xs">
+        <div className="theme-transition bg-[var(--theme-soft)] border-b border-[var(--theme-border-tint)] text-[#405868] text-xs">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-8 flex items-center justify-between gap-3">
             <span className="truncate">
               {isRtl
@@ -89,7 +89,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
                     setNotifOpen((o) => !o);
                     if (!notifOpen) markNotificationsRead();
                   }}
-                  className="inline-flex items-center gap-1 text-[#1D6F8A] font-semibold hover:underline whitespace-nowrap"
+                  className="inline-flex items-center gap-1 text-[var(--theme-primary)] font-semibold hover:underline whitespace-nowrap"
                   aria-label="الإشعارات"
                 >
                   <Bell className={`w-3.5 h-3.5 ${unreadNotificationsCount > 0 ? 'animate-icon-wiggle' : ''}`} />
@@ -145,7 +145,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
       )}
 
       {/* Clean 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[#DCE7EE]">
+      <header className="theme-transition sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[var(--theme-border-tint)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 md:gap-8">
           {/* Zone 1: Prominent Logo + Single-line Brand Title */}
           <button
@@ -176,8 +176,8 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
                   onClick={() => navigateCustomer(item.route)}
                   className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                     active
-                      ? 'text-[#1D6F8A] border-[#1D6F8A]'
-                      : 'border-transparent hover:text-[#1E3140] hover:border-[#C3D5E0]'
+                      ? 'text-[var(--theme-primary)] border-[var(--theme-primary)]'
+                      : 'border-transparent hover:text-[#1E3140] hover:border-[var(--theme-border-tint)]'
                   }`}
                 >
                   {isRtl ? item.labelAr : item.labelEn}
@@ -192,7 +192,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
               ref={cartBtnRef}
               type="button"
               onClick={() => setCartOpen(true)}
-              className={`btn-press inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`btn-press inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-sm font-semibold whitespace-nowrap shrink-0 ${
                 bouncing ? 'animate-cart-bounce' : ''
               }`}
               aria-label="فتح سلة التسوق"
@@ -393,7 +393,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
               type="button"
               onClick={() => navigateCustomer(tab.id)}
               className={`btn-press flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold transition-colors ${
-                active ? 'text-[#1D6F8A]' : 'text-[#6C808F]'
+                active ? 'text-[var(--theme-primary)]' : 'text-[#6C808F]'
               }`}
             >
               <div className="relative">
@@ -402,7 +402,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
                   strokeWidth={active ? 2.3 : 1.7}
                 />
                 {tab.count ? (
-                  <span className="absolute -top-1 -end-2 text-[9px] leading-none bg-[#267E66] text-white px-1 py-0.5 rounded-full tabular-nums">
+                  <span className="absolute -top-1 -end-2 text-[9px] leading-none bg-[var(--theme-accent)] text-white px-1 py-0.5 rounded-full tabular-nums">
                     {tab.count}
                   </span>
                 ) : null}

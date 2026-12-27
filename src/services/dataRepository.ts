@@ -1,7 +1,9 @@
 import {
   DEFAULT_CUSTOMER_PROFILE,
   DEFAULT_LOYALTY_CONFIG,
+  DEFAULT_MEN_THEME,
   DEFAULT_SETTINGS,
+  DEFAULT_WOMEN_THEME,
   SEED_BANNERS,
   SEED_BRANDS,
   SEED_CATEGORIES,
@@ -34,6 +36,7 @@ import {
   ProductInquiry,
   PromoBanner,
   Promotion,
+  ShoppingMode,
   StockMovement,
 } from '../types/pharmacy';
 
@@ -57,6 +60,7 @@ export interface PersistedPharmacyState {
   settings: PharmacySettings;
   cart: CartItem[];
   favorites: string[];
+  shoppingMode: ShoppingMode;
 }
 
 export const FUTURE_GOOGLE_SHEETS_CONFIG: DataSourceConfig = {
@@ -87,6 +91,7 @@ const STORAGE_KEYS = {
   settings: 'albasma_v2_settings',
   cart: 'albasma_v1_cart',
   favorites: 'albasma_v1_favorites',
+  shoppingMode: 'albasma_v2_shopping_mode',
 } as const;
 
 export type StorageErrorHandler = (key: string, isQuotaExceeded: boolean) => void;
@@ -138,9 +143,18 @@ export interface PharmacyRepository {
 
 class LocalStoragePharmacyRepository implements PharmacyRepository {
   loadAll(): PersistedPharmacyState {
-    const mergedSettings = {
+    const savedSettings = readJson<Partial<PharmacySettings>>(STORAGE_KEYS.settings, {});
+    const mergedSettings: PharmacySettings = {
       ...DEFAULT_SETTINGS,
-      ...readJson<Partial<PharmacySettings>>(STORAGE_KEYS.settings, {}),
+      ...savedSettings,
+      menTheme: {
+        ...DEFAULT_MEN_THEME,
+        ...(savedSettings.menTheme || {}),
+      },
+      womenTheme: {
+        ...DEFAULT_WOMEN_THEME,
+        ...(savedSettings.womenTheme || {}),
+      },
     };
     const mergedLoyalty = {
       ...DEFAULT_LOYALTY_CONFIG,
@@ -170,6 +184,7 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       settings: mergedSettings,
       cart: readJson<CartItem[]>(STORAGE_KEYS.cart, []),
       favorites: readJson<string[]>(STORAGE_KEYS.favorites, []),
+      shoppingMode: readJson<ShoppingMode>(STORAGE_KEYS.shoppingMode, 'men') === 'women' ? 'women' : 'men',
     };
   }
 
@@ -198,6 +213,7 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       settings: DEFAULT_SETTINGS,
       cart: [],
       favorites: [],
+      shoppingMode: 'men',
     };
     (Object.keys(fresh) as (keyof PersistedPharmacyState)[]).forEach((k) => {
       this.save(k, fresh[k]);

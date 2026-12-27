@@ -1,5 +1,20 @@
 export type Locale = 'ar' | 'en';
 
+export type ShoppingMode = 'men' | 'women';
+export type TargetAudience = 'men' | 'women' | 'shared';
+
+export interface ThemePalette {
+  primary: string;
+  primaryHover: string;
+  soft: string;
+  accent: string;
+  accentSoft: string;
+  canvasTint: string;
+  borderTint: string;
+  labelAr: string;
+  subtitleAr: string;
+}
+
 export type OrderStatus =
   | 'pending'
   | 'confirmed'
@@ -30,6 +45,7 @@ export interface Category {
   iconName: string;
   image?: string;
   accentTone: 'blue' | 'mint';
+  targetAudience?: TargetAudience;
   order: number;
   active: boolean;
 }
@@ -61,10 +77,13 @@ export interface Product {
   descriptionAr: string;
   descriptionEn: string;
   featuresAr?: string[];
+  attributesAr?: string[];
   usageInfoAr?: string;
   warningsAr?: string;
   storageAr?: string;
   tags?: string[];
+  searchKeywords?: string[];
+  targetAudience?: TargetAudience;
   price: number;
   offerPrice?: number | null;
   stock: number;
@@ -132,6 +151,7 @@ export interface Promotion {
   endDate: string;
   active: boolean;
   priority: number;
+  targetAudience?: TargetAudience;
 }
 
 /** Legacy Offer interface kept for backwards compatibility with existing CSV exports */
@@ -147,6 +167,7 @@ export interface Offer {
   active: boolean;
   categoryId?: string;
   productIds?: string[];
+  targetAudience?: TargetAudience;
 }
 
 export interface PromoBanner {
@@ -158,9 +179,10 @@ export interface PromoBanner {
   ctaLabelAr: string;
   ctaLabelEn: string;
   image: string;
-  targetType: 'shop' | 'category' | 'brand' | 'offers' | 'bundles' | 'request';
+  targetType: 'shop' | 'category' | 'brand' | 'product' | 'offers' | 'bundles' | 'request';
   targetValue?: string;
   accentTone: 'blue' | 'mint' | 'dark';
+  targetAudience?: TargetAudience;
   startDate: string;
   endDate: string;
   order: number;
@@ -313,6 +335,15 @@ export interface PharmacySettings {
   nameAr: string;
   nameEn: string;
   logoUrl?: string;
+  logoSizePx?: number;
+  menTheme?: ThemePalette;
+  womenTheme?: ThemePalette;
+  carouselAutoplay?: boolean;
+  carouselIntervalMs?: number;
+  menPromoTitleAr?: string;
+  menPromoSubtitleAr?: string;
+  womenPromoTitleAr?: string;
+  womenPromoSubtitleAr?: string;
   phone: string;
   whatsapp: string;
   address: string;
@@ -354,6 +385,7 @@ export type CustomerRoute =
 
 export type AdminSection =
   | 'overview'
+  | 'storefront'
   | 'products'
   | 'categories'
   | 'brands'

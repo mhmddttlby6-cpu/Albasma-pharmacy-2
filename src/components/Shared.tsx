@@ -23,12 +23,22 @@ export function LogoMark({
   className = 'w-8 h-8',
   logoUrl,
   alt = 'صيدلية البسمة المركزية',
+  heightPx,
+  framed = false,
 }: {
   className?: string;
   logoUrl?: string;
   alt?: string;
+  heightPx?: number;
+  framed?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [logoUrl]);
+
+  const sizeStyle = heightPx ? {height: `${heightPx}px`, maxWidth: 'min(100%, 340px)'} : undefined;
 
   if (logoUrl && !failed) {
     return (
@@ -36,7 +46,10 @@ export function LogoMark({
         src={logoUrl}
         alt={alt}
         onError={() => setFailed(true)}
-        className={`${className} object-contain rounded-xl bg-white border border-[#DCE7EE] p-0.5`}
+        style={sizeStyle}
+        className={`${heightPx ? 'w-auto' : className} object-contain ${
+          framed ? 'rounded-2xl bg-white border border-[var(--theme-border-tint)] p-1.5 shadow-sm' : 'rounded-xl'
+        }`}
       />
     );
   }
@@ -46,12 +59,13 @@ export function LogoMark({
       viewBox="0 0 36 36"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={className}
+      style={heightPx ? {height: `${heightPx}px`, width: `${heightPx}px`} : undefined}
+      className={heightPx ? 'shrink-0' : className}
       aria-hidden="true"
     >
-      <rect width="36" height="36" rx="10" fill="#E6F4EF" />
-      <rect x="14.5" y="7" width="7" height="22" rx="3.5" fill="#1D6F8A" />
-      <rect x="7" y="14.5" width="22" height="7" rx="3.5" fill="#267E66" />
+      <rect width="36" height="36" rx="10" style={{fill: 'var(--theme-soft)'}} />
+      <rect x="14.5" y="7" width="7" height="22" rx="3.5" style={{fill: 'var(--theme-primary)'}} />
+      <rect x="7" y="14.5" width="22" height="7" rx="3.5" style={{fill: 'var(--theme-accent)'}} />
       <circle cx="18" cy="18" r="2.2" fill="#FFFFFF" />
     </svg>
   );

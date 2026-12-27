@@ -32,12 +32,23 @@
   --color-alert-rose-soft: #FBEFF1;
 }
 
+:root {
+  --theme-primary: #1A5E7A;
+  --theme-primary-hover: #144B62;
+  --theme-soft: #E6F1F6;
+  --theme-accent: #1F7A73;
+  --theme-accent-soft: #E5F4F2;
+  --theme-canvas-tint: #F4F8FA;
+  --theme-border-tint: #D2E2EA;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
-    background-color: var(--color-canvas);
+    background-color: var(--theme-canvas-tint);
     color: var(--color-ink);
+    transition: background-color 320ms ease;
   }
 
   body {
@@ -73,10 +84,14 @@
 
 /* Tasteful interactive press feedback */
 .btn-press {
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, box-shadow 160ms ease;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 220ms ease, border-color 220ms ease, color 220ms ease, box-shadow 160ms ease;
 }
 .btn-press:active {
   transform: scale(0.96);
+}
+
+.theme-transition {
+  transition: background-color 320ms ease, border-color 320ms ease, color 260ms ease, box-shadow 260ms ease;
 }
 
 /* Smooth reduced-motion-safe animations */

@@ -11,6 +11,7 @@ import {
   Menu,
   MessageSquareText,
   Package,
+  Palette,
   Percent,
   Settings,
   Sparkles,
@@ -22,6 +23,7 @@ import {LogoMark} from '../../components/Shared';
 
 const NAV_ITEMS: {id: AdminSection; labelAr: string; labelEn: string; icon: typeof LayoutDashboard}[] = [
   {id: 'overview', labelAr: 'نظرة عامة', labelEn: 'Overview', icon: LayoutDashboard},
+  {id: 'storefront', labelAr: 'تخصيص واجهة المتجر', labelEn: 'Storefront', icon: Palette},
   {id: 'products', labelAr: 'إدارة المنتجات', labelEn: 'Products', icon: Package},
   {id: 'categories', labelAr: 'الأقسام والفروع', labelEn: 'Categories', icon: FolderTree},
   {id: 'brands', labelAr: 'العلامات التجارية', labelEn: 'Brands', icon: Sparkles},

@@ -43,7 +43,7 @@ export function ProductCard({product}: {product: Product}) {
   };
 
   return (
-    <article className="group flex flex-col bg-white rounded-2xl border border-[#DCE7EE] overflow-hidden transition-all duration-200 hover:-translate-y-1 hover:shadow-md hover:border-[#B6CFDD]">
+    <article className="theme-transition group flex flex-col bg-white rounded-2xl border border-[var(--theme-border-tint)] overflow-hidden transition-all duration-200 hover:-translate-y-1 hover:shadow-md hover:border-[var(--theme-primary)]/40">
       {/* Image lead */}
       <div ref={imgContainerRef} className="relative aspect-[4/3] bg-[#EDF5F9] overflow-hidden">
         <button
@@ -79,7 +79,7 @@ export function ProductCard({product}: {product: Product}) {
 
         {/* Clean single discount indicator */}
         {pricing.discountPercent > 0 && (
-          <div className="absolute bottom-2.5 start-2.5 bg-white/95 text-[#267E66] text-xs font-bold px-2 py-0.5 rounded-md tabular-nums shadow-sm">
+          <div className="absolute bottom-2.5 start-2.5 bg-white/95 text-[var(--theme-accent)] text-xs font-bold px-2 py-0.5 rounded-md tabular-nums shadow-sm">
             -{pricing.discountPercent}%
           </div>
         )}
@@ -100,7 +100,7 @@ export function ProductCard({product}: {product: Product}) {
         <button
           type="button"
           onClick={() => navigateCustomer('product', {productId: product.id})}
-          className="text-start mt-1.5 text-[15px] font-bold text-[#1E3140] leading-snug line-clamp-2 min-h-[2.6rem] hover:text-[#1D6F8A] transition-colors"
+          className="text-start mt-1.5 text-[15px] font-bold text-[#1E3140] leading-snug line-clamp-2 min-h-[2.6rem] hover:text-[var(--theme-primary)] transition-colors"
         >
           {name}
         </button>
@@ -148,7 +148,7 @@ export function ProductCard({product}: {product: Product}) {
             <button
               type="button"
               onClick={() => navigateCustomer('request')}
-              className="btn-press px-3 py-2 text-xs font-semibold text-[#1D6F8A] bg-[#EDF5F9] hover:bg-[#DFEEF5] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="btn-press px-3 py-2 text-xs font-semibold text-[var(--theme-primary)] bg-[var(--theme-soft)] hover:opacity-90 rounded-lg whitespace-nowrap shrink-0"
             >
               {locale === 'ar' ? 'اطلب توفيره' : 'Request'}
             </button>
@@ -156,7 +156,7 @@ export function ProductCard({product}: {product: Product}) {
             <button
               type="button"
               onClick={handleAdd}
-              className="btn-press inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#1D6F8A] hover:bg-[#175A70] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="btn-press inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] rounded-lg whitespace-nowrap shrink-0"
             >
               <ShoppingBag className={`w-3.5 h-3.5 ${addPulse ? 'animate-icon-pop' : ''}`} />
               <span>{locale === 'ar' ? 'أضف للسلة' : 'Add'}</span>

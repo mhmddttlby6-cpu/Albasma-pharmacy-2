@@ -1,6 +1,13 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {RotateCcw, Search, SlidersHorizontal, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
+import {TargetAudience} from '../../types/pharmacy';
+import {
+  AUDIENCE_LABELS,
+  matchesShoppingMode,
+  searchAndRankProducts,
+  SUGGESTED_SEARCH_QUERIES,
+} from '../../utils/arabicSearch';
 import {getStockState} from '../../utils/format';
 import {resolveProductPrice} from '../../utils/promotionsEngine';
 import {ProductCard} from '../../components/ProductCard';
@@ -11,6 +18,7 @@ const PAGE_SIZE = 12;
 export function CatalogPage() {
   const {
     locale,
+    shoppingMode,
     products,
     categories,
     brands,
@@ -28,6 +36,7 @@ export function CatalogPage() {
   const [selectedBrand, setSelectedBrand] = useState<string>(catalogIntent.brandId || 'all');
   const [onlyOffers, setOnlyOffers] = useState<boolean>(Boolean(catalogIntent.onlyOffers));
   const [onlyInStock, setOnlyInStock] = useState<boolean>(false);
+  const [audienceFilter, setAudienceFilter] = useState<'all' | 'mode' | TargetAudience>('all');
   const [sortBy, setSortBy] = useState<'featured' | 'newest' | 'price-asc' | 'price-desc' | 'name' | 'popular'>(
     catalogIntent.sort || 'featured',
   );
@@ -54,9 +63,30 @@ export function CatalogPage() {
   const activeCategoryObj = activeCategories.find((c) => c.id === selectedCategory);
 
   const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = products.filter((p) => {
-      if (!p.active) return false;
+    const trimmed = search.trim();
+    const rankedMap = new Map<string, number>();
+
+    let baseList = products.filter((p) => p.active);
+    if (trimmed) {
+      const ranked = searchAndRankProducts(products, categories, trimmed, {
+        onlyActive: true,
+        shoppingMode: 'all',
+      });
+      ranked.forEach((r, idx) => rankedMap.set(r.product.id, idx));
+      baseList = ranked.map((r) => r.product);
+    }
+
+    const list = baseList.filter((p) => {
+      if (audienceFilter === 'mode' && !matchesShoppingMode(p.targetAudience, shoppingMode)) {
+        return false;
+      }
+      if (
+        audienceFilter !== 'all' &&
+        audienceFilter !== 'mode' &&
+        (p.targetAudience || 'shared') !== audienceFilter
+      ) {
+        return false;
+      }
       if (
         selectedCategory !== 'all' &&
         p.categoryId !== selectedCategory &&
@@ -74,12 +104,15 @@ export function CatalogPage() {
       }
       if (onlyOffers && resolveProductPrice(p, promotions).discountAmount <= 0) return false;
       if (onlyInStock && getStockState(p) === 'out') return false;
-      if (q) {
-        const hay = `${p.nameAr} ${p.nameEn} ${p.brand} ${p.sku} ${p.descriptionAr} ${(p.tags || []).join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
+
+    // When searching with default sort, strictly keep priority ranking from arabicSearch
+    if (trimmed && sortBy === 'featured') {
+      return [...list].sort(
+        (a, b) => (rankedMap.get(a.id) ?? 9999) - (rankedMap.get(b.id) ?? 9999),
+      );
+    }
 
     return [...list].sort((a, b) => {
       switch (sortBy) {
@@ -97,11 +130,26 @@ export function CatalogPage() {
           return Number(b.featured) - Number(a.featured) || b.soldCount - a.soldCount;
       }
     });
-  }, [products, search, selectedCategory, selectedSubcategory, selectedBrand, onlyOffers, onlyInStock, sortBy, isRtl, promotions]);
+  }, [
+    products,
+    categories,
+    search,
+    audienceFilter,
+    shoppingMode,
+    selectedCategory,
+    selectedSubcategory,
+    selectedBrand,
+    onlyOffers,
+    onlyInStock,
+    sortBy,
+    isRtl,
+    promotions,
+  ]);
 
   const displayedProducts = filteredProducts.slice(0, visibleCount);
   const hasFilters =
     search !== '' ||
+    audienceFilter !== 'all' ||
     selectedCategory !== 'all' ||
     selectedSubcategory !== 'all' ||
     selectedBrand !== 'all' ||
@@ -110,6 +158,7 @@ export function CatalogPage() {
 
   const resetFilters = () => {
     setSearch('');
+    setAudienceFilter('all');
     setSelectedCategory('all');
     setSelectedSubcategory('all');
     setSelectedBrand('all');
@@ -323,48 +372,111 @@ export function CatalogPage() {
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-3 mb-6">
-        <div className="flex-1 flex items-center bg-white border border-[#DCE7EE] focus-within:border-[#1D6F8A] rounded-xl px-3">
-          <Search className="w-4 h-4 text-[#6C808F] shrink-0" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setVisibleCount(PAGE_SIZE);
-            }}
-            placeholder={isRtl ? 'ابحث باسم المنتج، الوسم، الماركة، أو رمز SKU...' : 'Search name, tag, brand, or SKU...'}
-            className="w-full py-2.5 px-2.5 text-sm bg-transparent focus:outline-none"
-          />
-          {search && (
-            <button type="button" onClick={() => setSearch('')} className="text-[#6C808F]">
-              <X className="w-4 h-4" />
+      <div className="space-y-3 mb-6">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex-1 flex items-center bg-white border border-[var(--theme-border-tint)] focus-within:border-[var(--theme-primary)] rounded-xl px-3">
+            <Search className="w-4 h-4 text-[#6C808F] shrink-0" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setVisibleCount(PAGE_SIZE);
+              }}
+              placeholder={
+                isRtl
+                  ? 'ابحث باسم المنتج، الوصف، القسم، المواصفات، أو الكلمات المفتاحية...'
+                  : 'Search name, description, category, attributes, or keywords...'
+              }
+              className="w-full py-2.5 px-2.5 text-sm bg-transparent focus:outline-none"
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch('')} className="text-[#6C808F]">
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(true)}
+              className="btn-press lg:hidden inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[var(--theme-border-tint)] text-sm font-semibold text-[#1E3140]"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[var(--theme-primary)]" />
+              <span>{isRtl ? 'تصفية' : 'Filters'}</span>
             </button>
-          )}
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              className="px-3.5 py-2.5 rounded-xl bg-white border border-[var(--theme-border-tint)] text-sm font-semibold text-[#1E3140]"
+            >
+              <option value="featured">{isRtl ? 'الترتيب: الأعلى صلة / المميزة' : 'Sort: Relevance / Featured'}</option>
+              <option value="popular">{isRtl ? 'الترتيب: الأكثر مبيعاً' : 'Sort: Popular'}</option>
+              <option value="newest">{isRtl ? 'الترتيب: الأحدث' : 'Sort: Newest'}</option>
+              <option value="price-asc">{isRtl ? 'السعر: من الأقل للأعلى' : 'Price: Low to High'}</option>
+              <option value="price-desc">{isRtl ? 'السعر: من الأعلى للأقل' : 'Price: High to Low'}</option>
+              <option value="name">{isRtl ? 'الترتيب: حسب الاسم' : 'Sort: Name'}</option>
+            </select>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileFiltersOpen(true)}
-            className="btn-press lg:hidden inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[#DCE7EE] text-sm font-semibold text-[#1E3140]"
-          >
-            <SlidersHorizontal className="w-4 h-4 text-[#1D6F8A]" />
-            <span>{isRtl ? 'تصفية' : 'Filters'}</span>
-          </button>
+        {/* Shopping Mode Filter & Suggested Arabic Searches */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(
+              [
+                {id: 'all', label: isRtl ? 'الكل' : 'All'},
+                {
+                  id: 'mode',
+                  label: isRtl
+                    ? `حسب وضعي (${shoppingMode === 'women' ? 'النساء' : 'الرجال'})`
+                    : `My Mode (${shoppingMode})`,
+                },
+                {id: 'men', label: isRtl ? AUDIENCE_LABELS.men.ar : AUDIENCE_LABELS.men.en},
+                {id: 'women', label: isRtl ? AUDIENCE_LABELS.women.ar : AUDIENCE_LABELS.women.en},
+                {id: 'shared', label: isRtl ? AUDIENCE_LABELS.shared.ar : AUDIENCE_LABELS.shared.en},
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setAudienceFilter(opt.id);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
+                  audienceFilter === opt.id
+                    ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)]'
+                    : 'bg-white text-[#536878] border-[var(--theme-border-tint)] hover:bg-[var(--theme-soft)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="px-3.5 py-2.5 rounded-xl bg-white border border-[#DCE7EE] text-sm font-semibold text-[#1E3140]"
-          >
-            <option value="featured">{isRtl ? 'الترتيب: المميزة' : 'Sort: Featured'}</option>
-            <option value="popular">{isRtl ? 'الترتيب: الأكثر مبيعاً' : 'Sort: Popular'}</option>
-            <option value="newest">{isRtl ? 'الترتيب: الأحدث' : 'Sort: Newest'}</option>
-            <option value="price-asc">{isRtl ? 'السعر: من الأقل للأعلى' : 'Price: Low to High'}</option>
-            <option value="price-desc">{isRtl ? 'السعر: من الأعلى للأقل' : 'Price: High to Low'}</option>
-            <option value="name">{isRtl ? 'الترتيب: حسب الاسم' : 'Sort: Name'}</option>
-          </select>
+          <span className="hidden sm:inline text-[#C3D5E0]">|</span>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <span className="text-[11px] font-semibold text-[#6C808F] whitespace-nowrap">
+              {isRtl ? 'بحث مقترح:' : 'Suggestions:'}
+            </span>
+            {SUGGESTED_SEARCH_QUERIES.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => {
+                  setSearch(q);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="btn-press px-2.5 py-1 rounded-lg bg-[var(--theme-soft)] text-[#354B5C] hover:text-[var(--theme-primary)] text-[11px] font-semibold whitespace-nowrap shrink-0"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

@@ -1,8 +1,21 @@
 import React, {useMemo, useState} from 'react';
-import {Edit2, Eye, EyeOff, Plus, Search, Trash2, Upload, X} from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Edit2,
+  Eye,
+  EyeOff,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {IMAGE_PRESETS} from '../../data/seedData';
-import {Product} from '../../types/pharmacy';
+import {Product, TargetAudience} from '../../types/pharmacy';
+import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {formatCurrency, getStockState} from '../../utils/format';
 import {ConfirmModal, ProductImage} from '../../components/Shared';
 
@@ -21,10 +34,13 @@ interface ProductFormState {
   descriptionAr: string;
   descriptionEn: string;
   featuresText: string;
+  attributesText: string;
   usageInfoAr: string;
   warningsAr: string;
   storageAr: string;
   tagsText: string;
+  searchKeywordsText: string;
+  targetAudience: TargetAudience;
   price: string;
   offerPrice: string;
   stock: string;
@@ -88,10 +104,13 @@ export function AdminProducts() {
       descriptionAr: '',
       descriptionEn: '',
       featuresText: '',
+      attributesText: '',
       usageInfoAr: '',
       warningsAr: '',
       storageAr: '',
       tagsText: '',
+      searchKeywordsText: '',
+      targetAudience: 'shared',
       price: '0',
       offerPrice: '',
       stock: '10',
@@ -127,10 +146,13 @@ export function AdminProducts() {
       descriptionAr: p.descriptionAr,
       descriptionEn: p.descriptionEn,
       featuresText: (p.featuresAr || []).join('\n'),
+      attributesText: (p.attributesAr || []).join('\n'),
       usageInfoAr: p.usageInfoAr || '',
       warningsAr: p.warningsAr || '',
       storageAr: p.storageAr || '',
       tagsText: (p.tags || []).join(', '),
+      searchKeywordsText: (p.searchKeywords || []).join(', '),
+      targetAudience: p.targetAudience || 'shared',
       price: String(p.price),
       offerPrice: p.offerPrice ? String(p.offerPrice) : '',
       stock: String(p.stock),
@@ -147,6 +169,33 @@ export function AdminProducts() {
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []) as File[];
+    if (files.length === 0 || !editing) return;
+    files.forEach((file) => {
+      if (file.size > 600 * 1024) {
+        notify(`«${file.name}» أكبر من 600 كيلوبايت. يرجى ضغط الصورة قبل الرفع.`, 'warning');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => {
+        notify('تعذّرت قراءة ملف الصورة. يرجى اختيار صورة صالحة بحجم مناسب.', 'warning');
+      };
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          const dataUrl = reader.result;
+          setEditing((prev) => {
+            if (!prev) return null;
+            const nextImages = [...prev.images, dataUrl];
+            return {...prev, image: nextImages[0], images: nextImages};
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
+  const handleReplaceImageAt = (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !editing) return;
     if (file.size > 600 * 1024) {
@@ -155,14 +204,52 @@ export function AdminProducts() {
     }
     const reader = new FileReader();
     reader.onerror = () => {
-      notify('تعذّرت قراءة ملف الصورة. يرجى اختيار صورة صالحة بحجم مناسب.', 'warning');
+      notify('تعذّرت قراءة ملف الصورة البديلة.', 'warning');
     };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setEditing((prev) => (prev ? {...prev, image: reader.result as string} : null));
+        const dataUrl = reader.result;
+        setEditing((prev) => {
+          if (!prev) return null;
+          const nextImages = [...prev.images];
+          nextImages[index] = dataUrl;
+          return {...prev, image: nextImages[0], images: nextImages};
+        });
       }
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const moveGalleryImage = (index: number, delta: number) => {
+    setEditing((prev) => {
+      if (!prev) return null;
+      const target = index + delta;
+      if (target < 0 || target >= prev.images.length) return prev;
+      const next = [...prev.images];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return {...prev, image: next[0], images: next};
+    });
+  };
+
+  const removeGalleryImage = (index: number) => {
+    setEditing((prev) => {
+      if (!prev) return null;
+      const next = prev.images.filter((_, i) => i !== index);
+      const safe = next.length > 0 ? next : [IMAGE_PRESETS[0].url];
+      return {...prev, image: safe[0], images: safe};
+    });
+  };
+
+  const makePrimaryImage = (index: number) => {
+    setEditing((prev) => {
+      if (!prev || index <= 0 || index >= prev.images.length) return prev;
+      const next = [...prev.images];
+      const [chosen] = next.splice(index, 1);
+      next.unshift(chosen);
+      return {...prev, image: next[0], images: next};
+    });
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -195,11 +282,20 @@ export function AdminProducts() {
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
+    const attributesAr = editing.attributesText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
     const tags = editing.tagsText
       .split(/[,،]/)
       .map((t) => t.trim())
       .filter(Boolean);
-    const gallery = Array.from(new Set([editing.image, ...editing.images].filter(Boolean)));
+    const searchKeywords = editing.searchKeywordsText
+      .split(/[,،]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const gallery = editing.images.filter(Boolean);
+    const primaryImg = gallery[0] || editing.image || IMAGE_PRESETS[0].url;
 
     saveProduct({
       id: editing.id,
@@ -211,15 +307,18 @@ export function AdminProducts() {
       categoryId: editing.categoryId,
       subcategoryId: editing.subcategoryId,
       extraCategoryIds: editing.extraCategoryIds.filter((cid) => cid !== editing.categoryId),
-      image: editing.image,
-      images: gallery,
+      image: primaryImg,
+      images: gallery.length > 0 ? gallery : [primaryImg],
       descriptionAr: editing.descriptionAr.trim() || 'منتج تجريبي مسجل في كتالوج الصيدلية.',
       descriptionEn: editing.descriptionEn.trim() || 'Demo catalog product.',
       featuresAr: featuresAr.length > 0 ? featuresAr : undefined,
+      attributesAr: attributesAr.length > 0 ? attributesAr : undefined,
       usageInfoAr: editing.usageInfoAr.trim() || undefined,
       warningsAr: editing.warningsAr.trim() || undefined,
       storageAr: editing.storageAr.trim() || undefined,
       tags: tags.length > 0 ? tags : undefined,
+      searchKeywords: searchKeywords.length > 0 ? searchKeywords : undefined,
+      targetAudience: editing.targetAudience,
       price,
       offerPrice,
       stock: Math.floor(stock),
@@ -312,9 +411,15 @@ export function AdminProducts() {
                         </div>
                         <div className="min-w-0">
                           <p className="font-semibold text-[#1E3140] truncate max-w-[240px]">{p.nameAr}</p>
-                          <p className="text-xs text-[#6C808F] truncate">
-                            {p.brand} · <span className="font-mono">{p.sku}</span>
-                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap text-xs text-[#6C808F] mt-0.5">
+                            <span>{p.brand}</span>
+                            <span>·</span>
+                            <span className="font-mono">{p.sku}</span>
+                            <span>·</span>
+                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#EDF5F9] text-[#1D6F8A]">
+                              {AUDIENCE_LABELS[p.targetAudience || 'shared'].ar}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -527,6 +632,29 @@ export function AdminProducts() {
                 </div>
               </div>
 
+              {/* Target Audience: Men / Women / Shared */}
+              <div>
+                <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">
+                  الفئة المستهدفة في المتجر (وضع الرجال / النساء / مشترك)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['shared', 'men', 'women'] as TargetAudience[]).map((aud) => (
+                    <button
+                      key={aud}
+                      type="button"
+                      onClick={() => setEditing({...editing, targetAudience: aud})}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors ${
+                        editing.targetAudience === aud
+                          ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                          : 'bg-[#F7FAFC] text-[#536878] border-[#DCE7EE] hover:bg-[#EDF5F9]'
+                      }`}
+                    >
+                      {AUDIENCE_LABELS[aud].ar}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Extra category assignment without duplicating inventory */}
               <div>
                 <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">
@@ -633,48 +761,126 @@ export function AdminProducts() {
                 </div>
               </div>
 
-              {/* Image preset + upload + gallery */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-semibold text-[#354B5C]">الصورة الرئيسية ومعرض المنتج</label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
+              {/* Multi-image gallery upload, reorder, replace, delete */}
+              <div className="space-y-3 bg-[#F7FAFC] border border-[#DCE7EE] rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#354B5C]">
+                    معرض صور المنتج ({editing.images.length} صور · الأولى هي الرئيسية)
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5F1F6] text-xs font-bold text-[#1D6F8A] cursor-pointer hover:opacity-90">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>رفع صورة محلية</span>
-                    <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                    <span>إضافة صور متعددة</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleImageUpload}
+                      className="hidden"
+                    />
                   </label>
                 </div>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                  {IMAGE_PRESETS.map((preset) => {
-                    const isMain = editing.image === preset.url;
-                    const inGallery = editing.images.includes(preset.url);
-                    return (
+
+                {/* Ordered Gallery Manager */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {editing.images.map((imgUrl, idx) => (
+                    <div
+                      key={`${idx}-${imgUrl.slice(-16)}`}
+                      className={`bg-white rounded-xl border-2 overflow-hidden flex flex-col ${
+                        idx === 0 ? 'border-[#1D6F8A]' : 'border-[#DCE7EE]'
+                      }`}
+                    >
+                      <div className="relative aspect-[4/3] bg-[#EDF5F9]">
+                        <img src={imgUrl} alt={`صورة ${idx + 1}`} className="w-full h-full object-cover" />
+                        {idx === 0 && (
+                          <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded bg-[#1D6F8A] text-white text-[10px] font-bold">
+                            رئيسية
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-1.5 flex items-center justify-between gap-1 border-t border-[#EDF3F7]">
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveGalleryImage(idx, -1)}
+                            className="p-1 rounded hover:bg-[#EDF5F9] disabled:opacity-30"
+                            title="تقديم الصورة"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === editing.images.length - 1}
+                            onClick={() => moveGalleryImage(idx, 1)}
+                            className="p-1 rounded hover:bg-[#EDF5F9] disabled:opacity-30"
+                            title="تأخير الصورة"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-0.5">
+                          {idx !== 0 && (
+                            <button
+                              type="button"
+                              onClick={() => makePrimaryImage(idx)}
+                              className="p-1 rounded text-[#A66316] hover:bg-[#FDF4E6]"
+                              title="تعيين كرئيسية"
+                            >
+                              <Star className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <label
+                            className="p-1 rounded text-[#1D6F8A] hover:bg-[#E5F1F6] cursor-pointer"
+                            title="استبدال الصورة"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => handleReplaceImageAt(idx, e)}
+                              className="hidden"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => removeGalleryImage(idx)}
+                            className="p-1 rounded text-[#9E424F] hover:bg-[#FBEFF1]"
+                            title="حذف الصورة"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Preset quick-add strip */}
+                <div>
+                  <span className="block text-[11px] font-semibold text-[#6C808F] mb-1.5">
+                    أو اختر صورة جاهزة لإضافتها للمعرض:
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {IMAGE_PRESETS.map((preset) => (
                       <button
                         key={preset.id}
                         type="button"
                         onClick={() =>
-                          setEditing({
-                            ...editing,
-                            image: preset.url,
-                            images: inGallery ? editing.images : [...editing.images, preset.url],
+                          setEditing((prev) => {
+                            if (!prev) return null;
+                            const exists = prev.images.includes(preset.url);
+                            const next = exists ? prev.images : [...prev.images, preset.url];
+                            return {...prev, image: next[0], images: next};
                           })
                         }
-                        className={`relative aspect-[4/3] rounded-lg overflow-hidden border-2 transition-colors ${
-                          isMain
-                            ? 'border-[#1D6F8A]'
-                            : inGallery
-                            ? 'border-[#267E66]'
-                            : 'border-transparent hover:border-[#C3D5E0]'
-                        }`}
+                        className="relative aspect-[4/3] rounded-lg overflow-hidden border border-[#DCE7EE] hover:border-[#1D6F8A] transition-colors"
                         title={preset.labelAr}
                       >
                         <img src={preset.url} alt={preset.labelAr} className="w-full h-full object-cover" />
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
-                <p className="text-[11px] text-[#879AA8] mt-1">
-                  اضغط على صورة لتعيينها رئيسية وإضافتها للمعرض ({editing.images.length} صور).
-                </p>
               </div>
 
               <div>
@@ -704,13 +910,40 @@ export function AdminProducts() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#354B5C] mb-1">
-                    كلمات مفتاحية / وسوم (افصل بفاصلة)
+                    مواصفات وخصائص البحث (مواصفة في كل سطر)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editing.attributesText}
+                    onChange={(e) => setEditing({...editing, attributesText: e.target.value})}
+                    placeholder="نوع البشرة: حساسة&#10;الحجم: 200 مل"
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-xs focus:border-[#1D6F8A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#354B5C] mb-1">
+                    كلمات مفتاحية للبحث (افصل بفاصلة — تدعم البحث الذكي)
+                  </label>
+                  <input
+                    type="text"
+                    value={editing.searchKeywordsText}
+                    onChange={(e) => setEditing({...editing, searchKeywordsText: e.target.value})}
+                    placeholder="بشرة حساسة, بشرة جافة, ترطيب, واقي شمس"
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-xs focus:border-[#1D6F8A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#354B5C] mb-1">
+                    وسوم إضافية (افصل بفاصلة)
                   </label>
                   <input
                     type="text"
                     value={editing.tagsText}
                     onChange={(e) => setEditing({...editing, tagsText: e.target.value})}
-                    placeholder="ترطيب, يومي, بشرة حساسة"
+                    placeholder="ترطيب, يومي, عرض خاص"
                     className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-xs focus:border-[#1D6F8A] focus:outline-none"
                   />
                 </div>
