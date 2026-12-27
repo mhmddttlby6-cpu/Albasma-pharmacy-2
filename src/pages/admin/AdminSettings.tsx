@@ -36,6 +36,14 @@ export function AdminSettings() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      notify(
+        isRtl
+          ? 'تعذّرت قراءة ملف الشعار. تأكد من أن الملف صورة صالحة وحاول مجدداً.'
+          : 'Failed to read logo file. Please choose a valid image.',
+        'warning',
+      );
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setForm((prev) => ({...prev, logoUrl: reader.result as string}));
@@ -143,26 +151,34 @@ export function AdminSettings() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">رقم الهاتف</label>
+            <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">رقم هاتف الصيدلية (اختياري)</label>
             <input
               type="text"
               dir="ltr"
               value={form.phone}
               onChange={(e) => setForm({...form, phone: e.target.value})}
+              placeholder="مثال: +218 9X XXX XXXX"
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm tabular-nums"
             />
+            <p className="text-[11px] text-[#6C808F] mt-1">
+              إذا تُرك فارغاً، لن يُعرض رقم هاتف وهمي للعملاء.
+            </p>
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">
-              رقم واتساب (بصيغة دولية للأزرار)
+              رقم واتساب الصيدلية بالصيغة الدولية (اختياري)
             </label>
             <input
               type="text"
               dir="ltr"
               value={form.whatsapp}
               onChange={(e) => setForm({...form, whatsapp: e.target.value})}
+              placeholder="مثال: +2189XXXXXXXX"
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm tabular-nums"
             />
+            <p className="text-[11px] text-[#6C808F] mt-1">
+              تظهر أزرار المراسلة عبر واتساب فقط بعد إدخال رقم صحيح هنا.
+            </p>
           </div>
         </div>
 

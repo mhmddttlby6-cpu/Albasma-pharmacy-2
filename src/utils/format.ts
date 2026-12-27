@@ -119,18 +119,28 @@ export const ORDER_STATUS_META: Record<
 };
 
 export function buildWhatsAppLink(whatsappNumber: string, message: string): string {
-  const digits = whatsappNumber.replace(/[^\d]/g, '');
+  const digits = (whatsappNumber || '').replace(/[^\d]/g, '');
   const cleanNumber = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (cleanNumber.length < 7) return '';
   return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`;
 }
 
 export function exportToCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]): void {
-  const escape = (val: string | number | null | undefined) => {
-    const str = val === null || val === undefined ? '' : String(val);
-    if (/[",\n]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
+  const neutralizeFormula = (value: string): string => {
+    const trimmed = value.replace(/^ +/, '');
+    if (/^[=+\-@\t\r]/.test(value) || /^[=+\-@]/.test(trimmed)) {
+      return `'${value}`;
     }
-    return str;
+    return value;
+  };
+  const escape = (val: string | number | null | undefined) => {
+    if (val === null || val === undefined) return '';
+    // Keep actual JS numbers untouched so numeric columns stay usable in spreadsheets
+    const raw = typeof val === 'number' ? String(val) : neutralizeFormula(String(val));
+    if (/[",\n\r]/.test(raw)) {
+      return `"${raw.replace(/"/g, '""')}"`;
+    }
+    return raw;
   };
   const csvBody = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
   // Add UTF-8 BOM so Microsoft Excel & Google Sheets preserve Arabic text cleanly

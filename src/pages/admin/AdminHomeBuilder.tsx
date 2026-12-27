@@ -109,6 +109,14 @@ export function AdminHomeBuilder() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      notify(
+        isRtl
+          ? 'تعذّرت قراءة صورة البانر. تأكد من أن الملف صورة صالحة.'
+          : 'Failed to read banner image file.',
+        'warning',
+      );
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setEditingBanner((prev) => (prev ? {...prev, image: reader.result as string} : null));

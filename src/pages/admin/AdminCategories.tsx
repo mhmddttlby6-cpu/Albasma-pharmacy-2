@@ -106,6 +106,14 @@ export function AdminCategories() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      notify(
+        isRtl
+          ? 'تعذّرت قراءة صورة القسم. تأكد من أن الملف صورة صالحة.'
+          : 'Failed to read category image file.',
+        'warning',
+      );
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setEditing((prev) => (prev ? {...prev, image: reader.result as string} : null));

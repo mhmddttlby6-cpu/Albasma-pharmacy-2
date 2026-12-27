@@ -42,6 +42,14 @@ export function AdminBrands() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      notify(
+        isRtl
+          ? 'تعذّرت قراءة شعار العلامة التجارية. تأكد من أن الملف صورة صالحة.'
+          : 'Failed to read brand logo file.',
+        'warning',
+      );
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setEditing((prev) => (prev ? {...prev, logo: reader.result as string} : null));

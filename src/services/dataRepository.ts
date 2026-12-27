@@ -89,6 +89,21 @@ const STORAGE_KEYS = {
   favorites: 'albasma_v1_favorites',
 } as const;
 
+export type StorageErrorHandler = (key: string, isQuotaExceeded: boolean) => void;
+
+let storageErrorHandler: StorageErrorHandler | null = null;
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {name?: string; code?: number};
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
 function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
@@ -100,11 +115,13 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJson<T>(key: string, value: T): void {
+function writeJson<T>(key: string, value: T): boolean {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors gracefully
+    return true;
+  } catch (err) {
+    storageErrorHandler?.(key, isQuotaError(err));
+    return false;
   }
 }
 
@@ -113,9 +130,10 @@ function writeJson<T>(key: string, value: T): void {
  */
 export interface PharmacyRepository {
   loadAll(): PersistedPharmacyState;
-  save<K extends keyof PersistedPharmacyState>(key: K, value: PersistedPharmacyState[K]): void;
+  save<K extends keyof PersistedPharmacyState>(key: K, value: PersistedPharmacyState[K]): boolean;
   restoreDefaults(): PersistedPharmacyState;
   getDataSourceInfo(): DataSourceConfig;
+  setStorageErrorHandler(handler: StorageErrorHandler | null): void;
 }
 
 class LocalStoragePharmacyRepository implements PharmacyRepository {
@@ -155,8 +173,8 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
     };
   }
 
-  save<K extends keyof PersistedPharmacyState>(key: K, value: PersistedPharmacyState[K]): void {
-    writeJson(STORAGE_KEYS[key], value);
+  save<K extends keyof PersistedPharmacyState>(key: K, value: PersistedPharmacyState[K]): boolean {
+    return writeJson(STORAGE_KEYS[key], value);
   }
 
   restoreDefaults(): PersistedPharmacyState {
@@ -189,6 +207,10 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
 
   getDataSourceInfo(): DataSourceConfig {
     return FUTURE_GOOGLE_SHEETS_CONFIG;
+  }
+
+  setStorageErrorHandler(handler: StorageErrorHandler | null): void {
+    storageErrorHandler = handler;
   }
 }
 

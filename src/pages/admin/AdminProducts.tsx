@@ -154,6 +154,9 @@ export function AdminProducts() {
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      notify('تعذّرت قراءة ملف الصورة. يرجى اختيار صورة صالحة بحجم مناسب.', 'warning');
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setEditing((prev) => (prev ? {...prev, image: reader.result as string} : null));

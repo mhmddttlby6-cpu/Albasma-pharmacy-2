@@ -291,20 +291,37 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
                 </li>
                 <li className="flex items-center gap-2">
                   <Phone className="w-4 h-4 text-[#1D6F8A] shrink-0" />
-                  <span dir="ltr" className="tabular-nums">
-                    {settings.phone}
-                  </span>
+                  {settings.phone.trim() ? (
+                    <span dir="ltr" className="tabular-nums">
+                      {settings.phone}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-[#6C808F]">
+                      {isRtl ? 'رقم الهاتف يُحدد من إعدادات الإدارة' : 'Phone set in Admin Settings'}
+                    </span>
+                  )}
                 </li>
               </ul>
-              <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="btn-press inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-lg bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{isRtl ? 'تواصل عبر واتساب' : 'WhatsApp'}</span>
-              </a>
+              {whatsappUrl ? (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-press inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-lg bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{isRtl ? 'تواصل عبر واتساب' : 'WhatsApp'}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigateCustomer('info')}
+                  className="btn-press inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-lg bg-[#EDF5F9] hover:bg-[#DFEEF5] text-[#1D6F8A] text-sm font-semibold"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{isRtl ? 'صفحة التواصل والأسئلة' : 'Contact & Help'}</span>
+                </button>
+              )}
             </div>
 
             <div className="space-y-3">

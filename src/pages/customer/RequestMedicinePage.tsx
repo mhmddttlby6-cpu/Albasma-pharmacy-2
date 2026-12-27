@@ -181,15 +181,17 @@ export function RequestMedicinePage() {
             >
               {isRtl ? 'حفظ الطلب محلياً' : 'Submit Demo Request'}
             </button>
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center justify-center gap-2 py-3 px-5 rounded-xl bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold transition-colors whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>{isRtl ? 'إرسال عبر واتساب' : 'Ask via WhatsApp'}</span>
-            </a>
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-2 py-3 px-5 rounded-xl bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{isRtl ? 'إرسال عبر واتساب' : 'Ask via WhatsApp'}</span>
+              </a>
+            )}
           </div>
         </form>
 

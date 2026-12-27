@@ -172,15 +172,26 @@ export function HomePage() {
                       <Tag className="w-4 h-4" />
                       <span>{isRtl ? 'العروض والباقات' : 'Offers'}</span>
                     </button>
-                    <a
-                      href={whatsappUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#DCE7EE] bg-white hover:bg-[#EDF5F9] text-[#1E3140] text-sm font-semibold whitespace-nowrap"
-                    >
-                      <MessageCircle className="w-4 h-4 text-[#267E66]" />
-                      <span>{isRtl ? 'واتساب' : 'WhatsApp'}</span>
-                    </a>
+                    {whatsappUrl ? (
+                      <a
+                        href={whatsappUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#DCE7EE] bg-white hover:bg-[#EDF5F9] text-[#1E3140] text-sm font-semibold whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 text-[#267E66]" />
+                        <span>{isRtl ? 'واتساب' : 'WhatsApp'}</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => navigateCustomer('info')}
+                        className="btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#DCE7EE] bg-white hover:bg-[#EDF5F9] text-[#1E3140] text-sm font-semibold whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 text-[#1D6F8A]" />
+                        <span>{isRtl ? 'تواصل معنا' : 'Contact Us'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

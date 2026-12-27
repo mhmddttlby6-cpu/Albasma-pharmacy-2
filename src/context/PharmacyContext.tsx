@@ -182,6 +182,14 @@ interface PharmacyContextValue {
 
 const PharmacyContext = createContext<PharmacyContextValue | null>(null);
 
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment).trim();
+  } catch {
+    return segment.trim();
+  }
+}
+
 function parseLocationPath(): {
   isAdmin: boolean;
   adminSection: AdminSection;
@@ -189,9 +197,12 @@ function parseLocationPath(): {
   productId: string | null;
   brandId: string | null;
 } {
-  const path = window.location.pathname.toLowerCase();
-  if (path === '/admin' || path.startsWith('/admin/')) {
-    const seg = path.replace('/admin', '').replace(/^\/+/, '');
+  // Normalize trailing slashes so e.g. /product/prod-1/ and /admin/products/ parse identically
+  const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
+  const lower = normalized.toLowerCase();
+
+  if (lower === '/admin' || lower.startsWith('/admin/')) {
+    const seg = lower.replace(/^\/admin\/?/, '').split('/')[0] || 'overview';
     const valid: AdminSection[] = [
       'overview',
       'products',
@@ -214,25 +225,30 @@ function parseLocationPath(): {
       brandId: null,
     };
   }
-  if (path.startsWith('/product/')) {
+  if (lower.startsWith('/product/')) {
+    const rawId = normalized.slice('/product/'.length).split('/')[0] || '';
+    const productId = rawId ? safeDecodeSegment(rawId) : null;
     return {
       isAdmin: false,
       adminSection: 'overview',
-      route: 'product',
-      productId: window.location.pathname.split('/product/')[1] || null,
+      route: productId ? 'product' : 'shop',
+      productId,
       brandId: null,
     };
   }
-  if (path.startsWith('/brand/')) {
+  if (lower.startsWith('/brand/')) {
+    const rawId = normalized.slice('/brand/'.length).split('/')[0] || '';
+    const brandId = rawId ? safeDecodeSegment(rawId) : null;
     return {
       isAdmin: false,
       adminSection: 'overview',
-      route: 'brand',
+      route: brandId ? 'brand' : 'brands',
       productId: null,
-      brandId: window.location.pathname.split('/brand/')[1] || null,
+      brandId,
     };
   }
   const map: Record<string, CustomerRoute> = {
+    '/': 'home',
     '/shop': 'shop',
     '/brands': 'brands',
     '/favorites': 'favorites',
@@ -245,7 +261,7 @@ function parseLocationPath(): {
   return {
     isAdmin: false,
     adminSection: 'overview',
-    route: map[path] || 'home',
+    route: map[lower] || 'home',
     productId: null,
     brandId: null,
   };
@@ -294,26 +310,66 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     minOrder: false,
   });
 
-  // Persistence effects
-  useEffect(() => pharmacyRepository.save('products', products), [products]);
-  useEffect(() => pharmacyRepository.save('categories', categories), [categories]);
-  useEffect(() => pharmacyRepository.save('brands', brands), [brands]);
-  useEffect(() => pharmacyRepository.save('promotions', promotions), [promotions]);
-  useEffect(() => pharmacyRepository.save('offers', offers), [offers]);
-  useEffect(() => pharmacyRepository.save('banners', banners), [banners]);
-  useEffect(() => pharmacyRepository.save('homeSections', homeSections), [homeSections]);
-  useEffect(() => pharmacyRepository.save('orders', orders), [orders]);
-  useEffect(() => pharmacyRepository.save('movements', movements), [movements]);
-  useEffect(() => pharmacyRepository.save('requests', requests), [requests]);
-  useEffect(() => pharmacyRepository.save('inquiries', inquiries), [inquiries]);
-  useEffect(() => pharmacyRepository.save('notifications', notifications), [notifications]);
-  useEffect(() => pharmacyRepository.save('loyaltyConfig', loyaltyConfig), [loyaltyConfig]);
-  useEffect(() => pharmacyRepository.save('loyaltyTransactions', loyaltyTransactions), [loyaltyTransactions]);
-  useEffect(() => pharmacyRepository.save('customerProfile', customerProfile), [customerProfile]);
-  useEffect(() => pharmacyRepository.save('recentlyViewed', recentlyViewed), [recentlyViewed]);
-  useEffect(() => pharmacyRepository.save('settings', settings), [settings]);
-  useEffect(() => pharmacyRepository.save('cart', cart), [cart]);
-  useEffect(() => pharmacyRepository.save('favorites', favorites), [favorites]);
+  const lastStorageWarnRef = useRef<number>(0);
+
+  // Persistence effects (void callbacks)
+  useEffect(() => {
+    pharmacyRepository.save('products', products);
+  }, [products]);
+  useEffect(() => {
+    pharmacyRepository.save('categories', categories);
+  }, [categories]);
+  useEffect(() => {
+    pharmacyRepository.save('brands', brands);
+  }, [brands]);
+  useEffect(() => {
+    pharmacyRepository.save('promotions', promotions);
+  }, [promotions]);
+  useEffect(() => {
+    pharmacyRepository.save('offers', offers);
+  }, [offers]);
+  useEffect(() => {
+    pharmacyRepository.save('banners', banners);
+  }, [banners]);
+  useEffect(() => {
+    pharmacyRepository.save('homeSections', homeSections);
+  }, [homeSections]);
+  useEffect(() => {
+    pharmacyRepository.save('orders', orders);
+  }, [orders]);
+  useEffect(() => {
+    pharmacyRepository.save('movements', movements);
+  }, [movements]);
+  useEffect(() => {
+    pharmacyRepository.save('requests', requests);
+  }, [requests]);
+  useEffect(() => {
+    pharmacyRepository.save('inquiries', inquiries);
+  }, [inquiries]);
+  useEffect(() => {
+    pharmacyRepository.save('notifications', notifications);
+  }, [notifications]);
+  useEffect(() => {
+    pharmacyRepository.save('loyaltyConfig', loyaltyConfig);
+  }, [loyaltyConfig]);
+  useEffect(() => {
+    pharmacyRepository.save('loyaltyTransactions', loyaltyTransactions);
+  }, [loyaltyTransactions]);
+  useEffect(() => {
+    pharmacyRepository.save('customerProfile', customerProfile);
+  }, [customerProfile]);
+  useEffect(() => {
+    pharmacyRepository.save('recentlyViewed', recentlyViewed);
+  }, [recentlyViewed]);
+  useEffect(() => {
+    pharmacyRepository.save('settings', settings);
+  }, [settings]);
+  useEffect(() => {
+    pharmacyRepository.save('cart', cart);
+  }, [cart]);
+  useEffect(() => {
+    pharmacyRepository.save('favorites', favorites);
+  }, [favorites]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -344,6 +400,22 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  // Show clear Arabic warning if browser localStorage quota is exceeded or unavailable
+  useEffect(() => {
+    pharmacyRepository.setStorageErrorHandler((_key, isQuota) => {
+      const now = Date.now();
+      if (now - lastStorageWarnRef.current < 4000) return;
+      lastStorageWarnRef.current = now;
+      notify(
+        isQuota
+          ? 'مساحة التخزين المحلي في المتصفح ممتلئة! تعذّر حفظ بعض التعديلات أو الصور. حاول تقليل حجم الصور المرفوعة أو إزالة الصور الكبيرة.'
+          : 'تعذّر حفظ البيانات محلياً في المتصفح (قد يكون وضع التصفح الخاص مفعّلاً أو التخزين المحلي معطلاً).',
+        'warning',
+      );
+    });
+    return () => pharmacyRepository.setStorageErrorHandler(null);
+  }, [notify]);
 
   const pushCustomerNotification = useCallback(
     (n: Omit<CustomerNotification, 'id' | 'createdAt' | 'read'>) => {

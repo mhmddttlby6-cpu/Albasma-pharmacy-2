@@ -381,7 +381,7 @@ export function ProductDetailPage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className={`grid grid-cols-1 ${whatsappUrl ? 'sm:grid-cols-2' : ''} gap-2.5`}>
                   <button
                     type="button"
                     onClick={() => setInquiryOpen(true)}
@@ -390,15 +390,17 @@ export function ProductDetailPage() {
                     <HelpCircle className="w-4 h-4" />
                     <span>{isRtl ? 'اسأل عن هذا المنتج' : 'Ask about this product'}</span>
                   </button>
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>{isRtl ? 'تواصل عبر واتساب' : 'Ask via WhatsApp'}</span>
-                  </a>
+                  {whatsappUrl && (
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>{isRtl ? 'تواصل عبر واتساب' : 'Ask via WhatsApp'}</span>
+                    </a>
+                  )}
                 </div>
               </div>
 

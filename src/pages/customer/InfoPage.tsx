@@ -43,9 +43,15 @@ export function InfoPage() {
               </div>
               <div>
                 <span className="block text-xs text-[#6C808F]">{isRtl ? 'الهاتف' : 'Phone'}</span>
-                <span dir="ltr" className="font-semibold text-[#1E3140] tabular-nums">
-                  {settings.phone}
-                </span>
+                {settings.phone.trim() ? (
+                  <span dir="ltr" className="font-semibold text-[#1E3140] tabular-nums">
+                    {settings.phone}
+                  </span>
+                ) : (
+                  <span className="text-xs text-[#6C808F]">
+                    {isRtl ? 'لم يُضبط رقم الهاتف بعد (يمكن إضافته من إعدادات الإدارة)' : 'Not configured yet (set in Admin Settings)'}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -73,15 +79,22 @@ export function InfoPage() {
           </div>
 
           <div className="flex flex-wrap gap-3 pt-2">
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#267E66] hover:bg-[#1E6652] text-white text-sm font-semibold transition-colors"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>{isRtl ? 'مراسلة عبر واتساب' : 'Message on WhatsApp'}</span>
-            </a>
+            {whatsappUrl ? (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#267E66] hover:bg-[#1E6652] text-white text-sm font-semibold transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{isRtl ? 'مراسلة عبر واتساب' : 'Message on WhatsApp'}</span>
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F7FAFC] border border-[#DCE7EE] text-[#6C808F] text-xs font-medium">
+                <MessageCircle className="w-4 h-4" />
+                <span>{isRtl ? 'أضف رقم واتساب من إعدادات الإدارة لتفعيل المراسلة المباشرة' : 'Add WhatsApp number in Admin Settings'}</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => navigateCustomer('request')}
