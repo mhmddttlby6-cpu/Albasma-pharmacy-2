@@ -1,0 +1,6 @@
+{
+  "name": "Albasma Pharmacy – صيدلية البسمة المركزية",
+  "description": "منصة صيدلية البسمة المركزية للتسوق الطبي وإدارة المخزون التجريبية بواجهة عربية حديثة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
