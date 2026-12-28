@@ -58,6 +58,8 @@ export function AdminStorefront() {
     categories,
     brands,
     homeSections,
+    adminAuth,
+    uploadMediaAsset,
     updateSettings,
     saveBanner,
     deleteBanner,
@@ -113,12 +115,34 @@ export function AdminStorefront() {
     [banners],
   );
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    if (adminAuth.status === 'authenticated') {
+      setUploadingLogo(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'logo',
+        entityId: 'pharmacy-logo',
+        sortOrder: 0,
+        preserveTransparency: true,
+        maxDimension: 640,
+      });
+      setUploadingLogo(false);
+      if (uploaded?.imageUrl) {
+        setLogoUrlDraft(uploaded.imageUrl);
+      }
+      return;
+    }
+
     if (file.size > 450 * 1024) {
       notify(
-        'حجم الشعار كبير للتخزين المحلي. يُنصح بصورة PNG/SVG/WebP أصغر من 450 كيلوبايت.',
+        'حجم الشعار كبير للتخزين المحلي. يُنصح بصورة PNG/WebP/JPG أصغر من 450 كيلوبايت.',
         'warning',
       );
       return;
@@ -170,6 +194,7 @@ export function AdminStorefront() {
     const today = new Date().toISOString().split('T')[0];
     const future = new Date(Date.now() + 60 * 86400000).toISOString().split('T')[0];
     setEditingBanner({
+      id: `ban-${Date.now()}`,
       titleAr: '',
       titleEn: '',
       subtitleAr: '',
@@ -209,9 +234,29 @@ export function AdminStorefront() {
     });
   };
 
-  const handleBannerImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleBannerImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingBanner) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editingBanner.id || `ban-${Date.now()}`;
+      setUploadingBanner(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'banner',
+        entityId,
+        sortOrder: 0,
+      });
+      setUploadingBanner(false);
+      if (uploaded?.imageUrl) {
+        setEditingBanner((prev) =>
+          prev ? {...prev, id: prev.id || entityId, image: uploaded.imageUrl} : null,
+        );
+      }
+      return;
+    }
+
     if (file.size > 600 * 1024) {
       notify('حجم الصورة كبير للتخزين المحلي. يرجى اختيار صورة أقل من 600 كيلوبايت.', 'warning');
       return;
@@ -327,17 +372,26 @@ export function AdminStorefront() {
           <div className="lg:col-span-7 bg-white rounded-2xl border border-[#DCE7EE] p-6 space-y-5">
             <h2 className="text-lg font-bold text-[#1E3140]">إعدادات شعار الصيدلية</h2>
             <p className="text-xs text-[#6C808F] leading-relaxed">
-              يدعم ملفات PNG الشفافة، SVG، WebP، وJPG مع الحفاظ التلقائي على الأبعاد دون تشويه. يُحفظ الشعار محلياً في متصفحك (localStorage)، لذا يُفضّل ألا يتجاوز 450 كيلوبايت.
+              {adminAuth.status === 'authenticated'
+                ? 'تُضغط الشعارات (PNG شفافة، WebP، JPG) وتُرفع بأمان إلى مجلد storefront في Google Drive مع حظر ملفات SVG للحماية.'
+                : 'يدعم ملفات PNG الشفافة، WebP، وJPG مع الحفاظ التلقائي على الأبعاد دون تشويه (محلياً أقل من 450KB).'}
             </p>
 
             <div className="flex flex-wrap items-center gap-3">
-              <label className="btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold cursor-pointer">
+              <label className={`btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold ${uploadingLogo ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                 <Upload className="w-4 h-4" />
-                <span>{logoUrlDraft ? 'استبدال الشعار' : 'رفع شعار جديد'}</span>
+                <span>
+                  {uploadingLogo
+                    ? 'جاري الرفع إلى Drive...'
+                    : logoUrlDraft
+                    ? 'استبدال الشعار'
+                    : 'رفع شعار جديد'}
+                </span>
                 <input
                   type="file"
-                  accept="image/png,image/svg+xml,image/webp,image/jpeg"
-                  onChange={handleLogoUpload}
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingLogo}
+                  onChange={(e) => void handleLogoUpload(e)}
                   className="hidden"
                 />
               </label>
@@ -353,6 +407,15 @@ export function AdminStorefront() {
                 </button>
               )}
             </div>
+
+            <input
+              type="url"
+              dir="ltr"
+              value={logoUrlDraft && !logoUrlDraft.startsWith('data:') ? logoUrlDraft : ''}
+              onChange={(e) => setLogoUrlDraft(e.target.value)}
+              placeholder="https://example.com/logo.png (اختياري)"
+              className="w-full px-3 py-2 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+            />
 
             <div>
               <label className="block text-sm font-semibold text-[#1E3140] mb-2 tabular-nums">
@@ -1138,19 +1201,44 @@ export function AdminStorefront() {
               )}
 
               {/* Image upload & presets */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-semibold text-[#354B5C]">صورة الشريحة</label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D6F8A] cursor-pointer hover:underline">
+                  <label className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D6F8A] hover:underline ${uploadingBanner ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                     <Upload className="w-3.5 h-3.5" />
-                    <span>رفع صورة محلية</span>
+                    <span>
+                      {uploadingBanner
+                        ? 'جاري الرفع إلى Drive...'
+                        : adminAuth.status === 'authenticated'
+                        ? 'رفع إلى Google Drive'
+                        : 'رفع صورة محلية'}
+                    </span>
                     <input
                       type="file"
-                      accept="image/*"
-                      onChange={handleBannerImageUpload}
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={uploadingBanner}
+                      onChange={(e) => void handleBannerImageUpload(e)}
                       className="hidden"
                     />
                   </label>
+                </div>
+                <div className="flex items-center gap-3">
+                  {editingBanner.image && (
+                    <img
+                      src={editingBanner.image}
+                      alt={editingBanner.titleAr || 'معاينة الشريحة'}
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-12 rounded-lg object-cover border border-[#DCE7EE] shrink-0"
+                    />
+                  )}
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={editingBanner.image && !editingBanner.image.startsWith('data:') ? editingBanner.image : ''}
+                    onChange={(e) => setEditingBanner({...editingBanner, image: e.target.value})}
+                    placeholder="https://example.com/slide.jpg"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+                  />
                 </div>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {IMAGE_PRESETS.map((preset) => (

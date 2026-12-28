@@ -37,6 +37,8 @@ export function AdminCategories() {
     locale,
     categories,
     products,
+    adminAuth,
+    uploadMediaAsset,
     saveCategory,
     deleteCategory,
     reorderCategories,
@@ -51,6 +53,7 @@ export function AdminCategories() {
 
   const [editing, setEditing] = useState<Category | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [newSubAr, setNewSubAr] = useState('');
   const [newSubEn, setNewSubEn] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
@@ -97,9 +100,26 @@ export function AdminCategories() {
     notify(isRtl ? 'تم تحديث ترتيب الأقسام.' : 'Category order updated.', 'info');
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      setUploadingImage(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'category',
+        entityId: editing.id,
+        sortOrder: 0,
+      });
+      setUploadingImage(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => (prev ? {...prev, image: uploaded.imageUrl} : null));
+      }
+      return;
+    }
+
     if (file.size > 500 * 1024) {
       notify(
         isRtl
@@ -462,10 +482,28 @@ export function AdminCategories() {
                         {isRtl ? 'إزالة الصورة' : 'Remove image'}
                       </button>
                     )}
-                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
+                    <label className={`inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] hover:underline ${uploadingImage ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                       <Upload className="w-3.5 h-3.5" />
-                      <span>{isRtl ? 'رفع صورة محلية' : 'Upload local image'}</span>
-                      <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                      <span>
+                        {uploadingImage
+                          ? isRtl
+                            ? 'جاري الرفع...'
+                            : 'Uploading...'
+                          : adminAuth.status === 'authenticated'
+                          ? isRtl
+                            ? 'رفع إلى Google Drive'
+                            : 'Upload to Drive'
+                          : isRtl
+                          ? 'رفع صورة محلية'
+                          : 'Upload local image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleImageUpload(e)}
+                        className="hidden"
+                      />
                     </label>
                   </div>
                 </div>

@@ -25,6 +25,8 @@ export function AdminHomeBuilder() {
     categories,
     brands,
     products,
+    adminAuth,
+    uploadMediaAsset,
     saveBanner,
     deleteBanner,
     reorderBanners,
@@ -40,6 +42,7 @@ export function AdminHomeBuilder() {
   const [editingBanner, setEditingBanner] = useState<(Omit<PromoBanner, 'id'> & {id?: string}) | null>(
     null,
   );
+  const [uploadingBanner, setUploadingBanner] = useState(false);
   const [deleteBannerTarget, setDeleteBannerTarget] = useState<PromoBanner | null>(null);
   const [editingSectionProducts, setEditingSectionProducts] = useState<string | null>(null);
 
@@ -69,6 +72,7 @@ export function AdminHomeBuilder() {
     const today = new Date().toISOString().split('T')[0];
     const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
     setEditingBanner({
+      id: `ban-${Date.now()}`,
       titleAr: '',
       titleEn: '',
       subtitleAr: '',
@@ -96,9 +100,29 @@ export function AdminHomeBuilder() {
     notify(isRtl ? 'تم تحديث ترتيب البانرات.' : 'Banner order updated.', 'info');
   };
 
-  const handleBannerImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleBannerImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingBanner) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editingBanner.id || `ban-${Date.now()}`;
+      setUploadingBanner(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'banner',
+        entityId,
+        sortOrder: 0,
+      });
+      setUploadingBanner(false);
+      if (uploaded?.imageUrl) {
+        setEditingBanner((prev) =>
+          prev ? {...prev, id: prev.id || entityId, image: uploaded.imageUrl} : null,
+        );
+      }
+      return;
+    }
+
     if (file.size > 600 * 1024) {
       notify(
         isRtl
@@ -588,14 +612,50 @@ export function AdminHomeBuilder() {
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-2">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-semibold text-[#354B5C]">صورة البانر</label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
+                  <label className={`inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] hover:underline ${uploadingBanner ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                     <Upload className="w-3.5 h-3.5" />
-                    <span>رفع صورة محلية</span>
-                    <input type="file" accept="image/*" onChange={handleBannerImageUpload} className="hidden" />
+                    <span>
+                      {uploadingBanner
+                        ? isRtl
+                          ? 'جاري الرفع إلى Drive...'
+                          : 'Uploading...'
+                        : adminAuth.status === 'authenticated'
+                        ? isRtl
+                          ? 'رفع إلى Google Drive'
+                          : 'Upload to Drive'
+                        : isRtl
+                        ? 'رفع صورة محلية'
+                        : 'Upload local image'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={uploadingBanner}
+                      onChange={(e) => void handleBannerImageUpload(e)}
+                      className="hidden"
+                    />
                   </label>
+                </div>
+                <div className="flex items-center gap-3">
+                  {editingBanner.image && (
+                    <img
+                      src={editingBanner.image}
+                      alt={editingBanner.titleAr || 'معاينة البانر'}
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-12 rounded-lg object-cover border border-[#DCE7EE] shrink-0"
+                    />
+                  )}
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={editingBanner.image && !editingBanner.image.startsWith('data:') ? editingBanner.image : ''}
+                    onChange={(e) => setEditingBanner({...editingBanner, image: e.target.value})}
+                    placeholder="https://example.com/banner.jpg"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+                  />
                 </div>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {IMAGE_PRESETS.map((preset) => (

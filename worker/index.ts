@@ -6,7 +6,9 @@ import {
   createSessionToken,
   getAuthConfigStatus,
   isLoginRateLimited,
+  isUploadRateLimited,
   recordFailedLogin,
+  recordUploadAttempt,
   requireAdminSession,
   verifyCsrfRequest,
 } from './auth';
@@ -22,6 +24,8 @@ import {
   requireStrictBoolean,
   ValidationError,
   validateCategoryPayload,
+  validateMediaEntityType,
+  validateMediaUploadPayload,
   validateOfferPayload,
   validateProductPayload,
   validateSettingEntry,
@@ -35,6 +39,7 @@ const ALLOWED_APPS_SCRIPT_HOSTS = new Set<string>([
 
 const MAX_REDIRECTS = 3;
 const APPS_SCRIPT_TIMEOUT_MS = 8000;
+const APPS_SCRIPT_MEDIA_TIMEOUT_MS = 25000; // Allow Drive cold start + file write
 const MAX_UPSTREAM_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_SHARED_KEY_LENGTH = 16;
 
@@ -50,6 +55,7 @@ const PUBLIC_GET_ROUTES: Record<string, PublicAppsScriptSection | 'all'> = {
   '/api/categories': 'categories',
   '/api/offers': 'offers',
   '/api/settings': 'settings',
+  '/api/media': 'media',
 };
 
 class WorkerProxyError extends Error {
@@ -186,9 +192,10 @@ async function readBodyWithSizeLimit(response: Response, maxBytes: number): Prom
 async function fetchAppsScriptJson<T = unknown>(
   initialUrl: URL,
   init: { method: 'GET' } | { method: 'POST'; body: string },
+  timeoutMs = APPS_SCRIPT_TIMEOUT_MS,
 ): Promise<AppsScriptResponseBody<T>> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), APPS_SCRIPT_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     let currentUrl = initialUrl;
@@ -294,6 +301,7 @@ async function callAppsScriptPublicGet<T = unknown>(
 export async function callAppsScriptPost<T = unknown>(
   env: Env,
   operation: AppsScriptPostOperation,
+  options?: { timeoutMs?: number },
 ): Promise<AppsScriptResponseBody<T>> {
   const targetUrl = parseAndValidateAppsScriptUrl(env.APPS_SCRIPT_URL);
   const sharedKey = typeof env.APPS_SCRIPT_SHARED_KEY === 'string' ? env.APPS_SCRIPT_SHARED_KEY : '';
@@ -308,7 +316,11 @@ export async function callAppsScriptPost<T = unknown>(
     payload: operation.payload || {},
   });
 
-  return fetchAppsScriptJson<T>(targetUrl, { method: 'POST', body });
+  return fetchAppsScriptJson<T>(
+    targetUrl,
+    { method: 'POST', body },
+    options?.timeoutMs ?? APPS_SCRIPT_TIMEOUT_MS,
+  );
 }
 
 function mapAppsScriptErrorStatus(code: string): number {
@@ -341,6 +353,7 @@ function mapAppsScriptErrorStatus(code: string): number {
 }
 
 const MAX_ADMIN_REQUEST_BYTES = 102400; // 100 KB
+const MAX_MEDIA_UPLOAD_REQUEST_BYTES = 2900000; // ~2.9 MB strictly for base64 image upload
 
 const SAFE_PASSTHROUGH_ERROR_CODES = new Set<string>([
   'VALIDATION_ERROR',
@@ -351,22 +364,25 @@ const SAFE_PASSTHROUGH_ERROR_CODES = new Set<string>([
   'INVALID_JSON',
   'LOCK_TIMEOUT',
   'NOT_IMPLEMENTED',
+  'PAYLOAD_TOO_LARGE',
+  'DRIVE_UNAVAILABLE',
+  'DRIVE_UPLOAD_FAILED',
 ]);
 
-async function parseRequestJsonBody(request: Request): Promise<unknown> {
+async function parseRequestJsonBody(request: Request, maxBytes = MAX_ADMIN_REQUEST_BYTES): Promise<unknown> {
   const declaredLen = request.headers.get('Content-Length');
   if (declaredLen !== null) {
     const parsedLen = Number(declaredLen);
-    if (Number.isFinite(parsedLen) && parsedLen > MAX_ADMIN_REQUEST_BYTES) {
-      throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size.');
     }
   }
   const raw = await request.text();
   if (!raw.trim()) {
     throw new ValidationError('body', 'Request body is required.');
   }
-  if (new TextEncoder().encode(raw).byteLength > MAX_ADMIN_REQUEST_BYTES) {
-    throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+  if (new TextEncoder().encode(raw).byteLength > maxBytes) {
+    throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size.');
   }
   try {
     return JSON.parse(raw);
@@ -732,6 +748,64 @@ async function handleAdminApiRequest(
     return mapAdminUpstreamResponse(
       await callAppsScriptPost(env, { section: 'inventory', op: 'adjustStock', payload }),
     );
+  }
+
+  // 11. Google Drive media management (session + CSRF required; per-file public view only)
+  if (pathname === '/api/admin/media') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const entityTypeParam = url.searchParams.get('entityType');
+    const entityIdParam = url.searchParams.get('entityId');
+    const filterPayload: { entityType?: string; entityId?: string } = {};
+    if (entityTypeParam) filterPayload.entityType = validateMediaEntityType(entityTypeParam, 'entityType');
+    if (entityIdParam) filterPayload.entityId = requireSafeId(entityIdParam, 'entityId', 120);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'media', op: 'list', payload: filterPayload }),
+    );
+  }
+
+  if (pathname === '/api/admin/media/upload') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (isUploadRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many uploads. Please wait a few minutes and try again.');
+    }
+    const payload = validateMediaUploadPayload(
+      await parseRequestJsonBody(request, MAX_MEDIA_UPLOAD_REQUEST_BYTES),
+    );
+    recordUploadAttempt(request);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(
+        env,
+        { section: 'media', op: 'upload', payload },
+        { timeoutMs: APPS_SCRIPT_MEDIA_TIMEOUT_MS },
+      ),
+    );
+  }
+
+  const mediaArchiveMatch = pathname.match(/^\/api\/admin\/media\/([^/]+)\/archive$/);
+  if (mediaArchiveMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(mediaArchiveMatch[1]), 'id');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'media', op: 'archive', payload: { id } }),
+    );
+  }
+
+  const mediaItemMatch = pathname.match(/^\/api\/admin\/media\/([^/]+)$/);
+  if (mediaItemMatch) {
+    const id = requireSafeId(safeDecodeSegment(mediaItemMatch[1]), 'id');
+    if (method === 'DELETE') {
+      // Soft-archive only; never permanently delete Drive files automatically.
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, { section: 'media', op: 'archive', payload: { id } }),
+      );
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
   }
 
   return errorResponse(404, 'NOT_FOUND', 'Admin API endpoint not found.');

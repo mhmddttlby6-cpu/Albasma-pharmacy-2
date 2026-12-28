@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Calendar, Edit2, Eye, EyeOff, Plus, Tag, Trash2, X } from 'lucide-react';
+import { Calendar, Edit2, Eye, EyeOff, Plus, Tag, Trash2, Upload, X } from 'lucide-react';
 import { usePharmacy } from '../context/PharmacyContext';
 import { Offer, TargetAudience } from '../types/pharmacy';
 import { AUDIENCE_LABELS } from '../utils/arabicSearch';
-import { ConfirmModal } from './Shared';
+import { ConfirmModal, ProductImage } from './Shared';
 
 interface OfferFormState {
   id?: string;
@@ -17,6 +17,7 @@ interface OfferFormState {
   categoryId: string;
   productIdsText: string;
   targetAudience: TargetAudience;
+  image: string;
   active: boolean;
 }
 
@@ -26,6 +27,8 @@ export function SyncedOffersPanel() {
     offers,
     categories,
     remoteSync,
+    adminAuth,
+    uploadMediaAsset,
     saveOffer,
     toggleOfferActive,
     deleteOffer,
@@ -35,12 +38,14 @@ export function SyncedOffersPanel() {
 
   const [editing, setEditing] = useState<OfferFormState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<Offer | null>(null);
 
   const openNew = () => {
     const today = new Date().toISOString().split('T')[0];
     const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
     setEditing({
+      id: `off-${Date.now()}`,
       titleAr: '',
       titleEn: '',
       descriptionAr: '',
@@ -51,6 +56,7 @@ export function SyncedOffersPanel() {
       categoryId: '',
       productIdsText: '',
       targetAudience: 'shared',
+      image: '',
       active: true,
     });
   };
@@ -68,8 +74,51 @@ export function SyncedOffersPanel() {
       categoryId: offer.categoryId || '',
       productIdsText: (offer.productIds || []).join(', '),
       targetAudience: offer.targetAudience || 'shared',
+      image: offer.image || '',
       active: offer.active,
     });
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editing.id || `off-${Date.now()}`;
+      setUploadingImage(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'promotion',
+        entityId,
+        sortOrder: 0,
+      });
+      setUploadingImage(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => (prev ? { ...prev, id: prev.id || entityId, image: uploaded.imageUrl } : null));
+      }
+      return;
+    }
+
+    if (file.size > 500 * 1024) {
+      notify(
+        isRtl
+          ? 'حجم الصورة كبير للتخزين المحلي. اختر صورة أصغر من 500 كيلوبايت.'
+          : 'Offer image too large for localStorage (max 500KB).',
+        'warning',
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => {
+      notify(isRtl ? 'تعذّرت قراءة صورة العرض.' : 'Failed to read offer image.', 'warning');
+    };
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEditing((prev) => (prev ? { ...prev, image: reader.result as string } : null));
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -106,6 +155,7 @@ export function SyncedOffersPanel() {
       categoryId: editing.categoryId || undefined,
       productIds,
       targetAudience: editing.targetAudience,
+      image: editing.image.trim() || undefined,
       active: editing.active,
     });
     setSaving(false);
@@ -158,9 +208,18 @@ export function SyncedOffersPanel() {
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h3 className="font-bold text-sm text-[#1E3140] truncate">{offer.titleAr}</h3>
-                  <p className="text-[11px] text-[#6C808F] font-mono">{offer.id}</p>
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {offer.image && (
+                    <ProductImage
+                      src={offer.image}
+                      alt={offer.titleAr}
+                      className="w-12 h-12 rounded-xl border border-[#DCE7EE] shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm text-[#1E3140] truncate">{offer.titleAr}</h3>
+                    <p className="text-[11px] text-[#6C808F] font-mono">{offer.id}</p>
+                  </div>
                 </div>
                 <span className="text-xs font-bold text-[#267E66] bg-[#E6F4EF] px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap">
                   {offer.discountPercent}%
@@ -227,7 +286,7 @@ export function SyncedOffersPanel() {
           >
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-[#DCE7EE] flex items-center justify-between z-10">
               <h3 className="text-base font-bold text-[#1E3140]">
-                {editing.id
+                {offers.some((o) => o.id === editing.id)
                   ? isRtl
                     ? 'تعديل عرض Google Sheets'
                     : 'Edit Synced Offer'
@@ -359,6 +418,66 @@ export function SyncedOffersPanel() {
                   onChange={(e) => setEditing({ ...editing, descriptionAr: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm focus:border-[#1D6F8A] focus:outline-none"
                 />
+              </div>
+
+              {/* Optional offer image saved in Media tab (Offers sheet headers untouched) */}
+              <div className="space-y-2 bg-[#F7FAFC] border border-[#DCE7EE] rounded-xl p-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-semibold text-[#354B5C]">
+                    {isRtl ? 'صورة العرض (اختياري — تُربط عبر ورقة Media)' : 'Offer Image (Optional — stored via Media sheet)'}
+                  </label>
+                  <div className="flex items-center gap-3">
+                    {editing.image && (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({ ...editing, image: '' })}
+                        className="text-xs font-medium text-[#9E424F] hover:underline"
+                      >
+                        {isRtl ? 'إزالة الصورة' : 'Remove'}
+                      </button>
+                    )}
+                    <label className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D6F8A] hover:underline ${uploadingImage ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingImage
+                          ? isRtl
+                            ? 'جاري الرفع...'
+                            : 'Uploading...'
+                          : adminAuth.status === 'authenticated'
+                          ? isRtl
+                            ? 'رفع إلى Google Drive'
+                            : 'Upload to Drive'
+                          : isRtl
+                          ? 'رفع صورة محلية'
+                          : 'Upload local image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleImageUpload(e)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  {editing.image ? (
+                    <ProductImage
+                      src={editing.image}
+                      alt={editing.titleAr || 'معاينة العرض'}
+                      className="w-16 h-12 rounded-lg border border-[#DCE7EE] shrink-0"
+                    />
+                  ) : null}
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={editing.image && !editing.image.startsWith('data:') ? editing.image : ''}
+                    onChange={(e) => setEditing({ ...editing, image: e.target.value })}
+                    placeholder="https://example.com/offer.jpg (optional)"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-white text-xs focus:border-[#1D6F8A] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <label className="inline-flex items-center gap-2 cursor-pointer text-sm text-[#354B5C]">

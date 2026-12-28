@@ -1,4 +1,5 @@
 import { apiRequest, ApiJsonResponse } from './apiClient';
+import type { PublicMediaAsset } from './mediaApi';
 import { Category, Offer, PharmacySettings, Product, TargetAudience } from '../types/pharmacy';
 
 /**
@@ -106,6 +107,7 @@ export interface PublicCatalogResponse {
   categories: SheetCategoryRow[];
   offers: SheetOfferRow[];
   settings: SheetSettingRow[];
+  media?: PublicMediaAsset[];
 }
 
 export interface AdminSessionResponse {

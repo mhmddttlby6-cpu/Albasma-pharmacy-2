@@ -31,6 +31,15 @@ import {
   upsertAdminProduct,
 } from '../services/adminApi';
 import {ApiClientError} from '../services/apiClient';
+import {
+  AdminMediaAsset,
+  archiveAdminMedia,
+  listAdminMedia,
+  MediaEntityType,
+  PublicMediaAsset,
+  uploadAdminMedia,
+} from '../services/mediaApi';
+import {compressImageForUpload, ImageValidationError} from '../utils/imageCompression';
 import {pharmacyRepository} from '../services/dataRepository';
 import {
   AdminSection,
@@ -96,6 +105,7 @@ export interface RemoteSyncState {
   error: string | null;
   lastSyncedAt: string | null;
   offersSheetExists: boolean;
+  mediaSheetExists: boolean;
 }
 
 interface PharmacyContextValue {
@@ -195,10 +205,20 @@ interface PharmacyContextValue {
   // Admin Auth & Central Google Sheets Sync
   adminAuth: AdminAuthState;
   remoteSync: RemoteSyncState;
+  mediaAssets: PublicMediaAsset[];
   loginAdmin: (passcode: string) => Promise<{ok: boolean; message?: string}>;
   logoutAdmin: () => Promise<void>;
   refreshPublicCatalog: () => Promise<void>;
   refreshAdminData: () => Promise<void>;
+  uploadMediaAsset: (input: {
+    file: File;
+    entityType: MediaEntityType;
+    entityId: string;
+    sortOrder?: number;
+    preserveTransparency?: boolean;
+    maxDimension?: number;
+  }) => Promise<AdminMediaAsset | null>;
+  archiveMediaAsset: (mediaId: string) => Promise<boolean>;
 
   // Admin CRUD (persisted to Google Sheets via Worker when authenticated)
   saveProduct: (product: Omit<Product, 'id' | 'createdAt' | 'soldCount'> & {id?: string}) => Promise<boolean>;
@@ -372,12 +392,14 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const lastStorageWarnRef = useRef<number>(0);
 
   const [adminAuth, setAdminAuth] = useState<AdminAuthState>({status: 'checking'});
+  const [mediaAssets, setMediaAssets] = useState<PublicMediaAsset[]>([]);
   const [remoteSync, setRemoteSync] = useState<RemoteSyncState>({
     mode: 'local',
     loading: false,
     error: null,
     lastSyncedAt: null,
     offersSheetExists: false,
+    mediaSheetExists: false,
   });
 
   // Persistence effects (void callbacks)
@@ -526,6 +548,70 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [notify],
   );
 
+  const applyMediaHydration = useCallback(
+    (activeMedia: PublicMediaAsset[]) => {
+      if (activeMedia.length === 0) return;
+      const byEntity = new Map<string, PublicMediaAsset[]>();
+      for (const item of activeMedia) {
+        const key = `${item.entityType}:${item.entityId}`;
+        const list = byEntity.get(key) || [];
+        list.push(item);
+        byEntity.set(key, list);
+      }
+      for (const list of byEntity.values()) {
+        list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      }
+
+      setProducts((prev) =>
+        prev.map((p) => {
+          const urls = (byEntity.get(`product:${p.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
+          if (urls.length === 0) return p;
+          const primary = p.image || urls[0];
+          const mergedGallery = Array.from(new Set([primary, ...(p.images || []), ...urls].filter(Boolean)));
+          return {...p, image: primary, images: mergedGallery};
+        }),
+      );
+
+      setCategories((prev) =>
+        prev.map((c) => {
+          if (c.image) return c;
+          const urls = (byEntity.get(`category:${c.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
+          return urls.length > 0 ? {...c, image: urls[0]} : c;
+        }),
+      );
+
+      setOffers((prev) =>
+        prev.map((o) => {
+          const urls = (byEntity.get(`promotion:${o.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
+          return urls.length > 0 ? {...o, image: urls[0]} : o;
+        }),
+      );
+
+      setPromotions((prev) =>
+        prev.map((p) => {
+          const urls = (byEntity.get(`promotion:${p.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
+          return urls.length > 0 ? {...p, image: urls[0]} : p;
+        }),
+      );
+
+      setBanners((prev) =>
+        prev.map((b) => {
+          const urls = (byEntity.get(`banner:${b.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
+          return urls.length > 0 ? {...b, image: urls[0]} : b;
+        }),
+      );
+
+      const logoAssets = activeMedia
+        .filter((m) => m.entityType === 'logo' && m.imageUrl)
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      if (logoAssets.length > 0) {
+        const latestLogo = logoAssets[logoAssets.length - 1].imageUrl;
+        setSettings((prev) => (prev.logoUrl ? prev : {...prev, logoUrl: latestLogo}));
+      }
+    },
+    [],
+  );
+
   const refreshPublicCatalog = useCallback(async () => {
     try {
       const res = await fetchPublicCatalog();
@@ -534,6 +620,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteCategories = Array.isArray(res.data.categories) ? res.data.categories : [];
       const remoteOffers = Array.isArray(res.data.offers) ? res.data.offers : [];
       const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
+      const remoteMedia = Array.isArray(res.data.media) ? res.data.media : [];
 
       setProducts((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -552,6 +639,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
+      setMediaAssets(remoteMedia);
+      applyMediaHydration(remoteMedia);
       setRemoteSync((prev) => ({
         ...prev,
         mode: 'remote',
@@ -564,22 +653,33 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         setRemoteSync((prev) => ({...prev, mode: 'local', error: null}));
       }
     }
-  }, []);
+  }, [applyMediaHydration]);
 
   const refreshAdminData = useCallback(async () => {
     setRemoteSync((prev) => ({...prev, loading: true, error: null}));
     try {
-      const [prodRes, catRes, offRes, setRes] = await Promise.all([
+      const [prodRes, catRes, offRes, setRes, mediaRes] = await Promise.all([
         listAdminProducts(),
         listAdminCategories(),
         listAdminOffers(),
         listAdminSettings(),
+        listAdminMedia().catch(() => ({ ok: true, data: [] as AdminMediaAsset[], exists: false })),
       ]);
 
       const remoteProducts = Array.isArray(prodRes.data) ? prodRes.data : [];
       const remoteCategories = Array.isArray(catRes.data) ? catRes.data : [];
       const remoteOffers = Array.isArray(offRes.data) ? offRes.data : [];
       const remoteSettings = Array.isArray(setRes.data) ? setRes.data : [];
+      const remoteMediaAll = Array.isArray(mediaRes.data) ? mediaRes.data : [];
+      const activeRemoteMedia: PublicMediaAsset[] = remoteMediaAll
+        .filter((m) => m.active !== false && Boolean(m.imageUrl))
+        .map((m) => ({
+          id: m.id,
+          imageUrl: m.imageUrl,
+          entityType: m.entityType,
+          entityId: m.entityId,
+          sortOrder: Number(m.sortOrder) || 0,
+        }));
 
       setProducts((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -598,6 +698,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
+      setMediaAssets(activeRemoteMedia);
+      applyMediaHydration(activeRemoteMedia);
 
       setRemoteSync({
         mode: 'remote',
@@ -605,6 +707,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         error: null,
         lastSyncedAt: new Date().toISOString(),
         offersSheetExists: Boolean(offRes.exists),
+        mediaSheetExists: Boolean(mediaRes.exists),
       });
     } catch (err) {
       const message =
@@ -612,7 +715,87 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setRemoteSync((prev) => ({...prev, loading: false, error: message}));
       handleAdminApiError(err, message);
     }
-  }, [handleAdminApiError]);
+  }, [applyMediaHydration, handleAdminApiError]);
+
+  const uploadMediaAsset = useCallback(
+    async (input: {
+      file: File;
+      entityType: MediaEntityType;
+      entityId: string;
+      sortOrder?: number;
+      preserveTransparency?: boolean;
+      maxDimension?: number;
+    }): Promise<AdminMediaAsset | null> => {
+      try {
+        const compressed = await compressImageForUpload(input.file, {
+          maxDimension: input.maxDimension ?? (input.entityType === 'logo' ? 640 : 1200),
+          preserveTransparency: input.preserveTransparency ?? input.entityType === 'logo',
+        });
+        const res = await uploadAdminMedia({
+          entityType: input.entityType,
+          entityId: input.entityId,
+          mimeType: compressed.mimeType,
+          dataBase64: compressed.base64,
+          sortOrder: input.sortOrder ?? 0,
+        });
+        const uploaded = res.data;
+        if (!uploaded || !uploaded.imageUrl) {
+          notify('تعذّر استلام رابط الصورة من Google Drive.', 'warning');
+          return null;
+        }
+        setMediaAssets((prev) => {
+          const withoutDup = prev.filter((m) => m.id !== uploaded.id);
+          return [
+            ...withoutDup,
+            {
+              id: uploaded.id,
+              imageUrl: uploaded.imageUrl,
+              entityType: uploaded.entityType,
+              entityId: uploaded.entityId,
+              sortOrder: uploaded.sortOrder || 0,
+            },
+          ];
+        });
+        setRemoteSync((prev) => ({
+          ...prev,
+          mediaSheetExists: true,
+          lastSyncedAt: new Date().toISOString(),
+        }));
+        notify(
+          uploaded.deduplicated
+            ? 'الصورة مرفوعة مسبقاً وتم استخدام النسخة المحفوظة في Google Drive.'
+            : 'تم رفع الصورة إلى Google Drive بنجاح.',
+          uploaded.deduplicated ? 'info' : 'success',
+        );
+        return uploaded;
+      } catch (err) {
+        if (err instanceof ImageValidationError) {
+          notify(err.message, 'warning');
+          return null;
+        }
+        handleAdminApiError(err, 'تعذّر رفع الصورة إلى Google Drive.');
+        return null;
+      }
+    },
+    [handleAdminApiError, notify],
+  );
+
+  const archiveMediaAsset = useCallback(
+    async (mediaId: string): Promise<boolean> => {
+      if (adminAuth.status !== 'authenticated') return false;
+      try {
+        await archiveAdminMedia(mediaId);
+        setMediaAssets((prev) => prev.filter((m) => m.id !== mediaId));
+        setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+        notify('تمت أرشفة سجل الصورة (active = false) مع الاحتفاظ بالملف في Drive.', 'info');
+        return true;
+      } catch (err) {
+        handleAdminApiError(err, 'تعذّرت أرشفة سجل الصورة.');
+        return false;
+      }
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
 
   const checkAdminSession = useCallback(async () => {
     setAdminAuth({status: 'checking'});
@@ -1533,11 +1716,18 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const savePromotion = useCallback(
     (promo: Omit<Promotion, 'id'> & {id?: string}) => {
-      if (promo.id) {
-        setPromotions((prev) => prev.map((p) => (p.id === promo.id ? {...p, ...promo, id: p.id} : p)));
+      const targetId = promo.id || `promo-${Date.now()}`;
+      setPromotions((prev) => {
+        const exists = prev.some((p) => p.id === targetId);
+        if (exists) {
+          return prev.map((p) => (p.id === targetId ? {...p, ...promo, id: targetId} : p));
+        }
+        return [{...promo, id: targetId}, ...prev];
+      });
+      const alreadyExists = promotions.some((p) => p.id === targetId);
+      if (alreadyExists) {
         notify('تم تحديث العرض الترويجي بنجاح.', 'success');
       } else {
-        setPromotions((prev) => [{...promo, id: `promo-${Date.now()}`}, ...prev]);
         pushCustomerNotification({
           titleAr: `عرض جديد: ${promo.nameAr}`,
           messageAr: promo.descriptionAr || 'تفقد العروض النشطة الآن داخل المتجر.',
@@ -1546,7 +1736,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         notify('تم إنشاء العرض الترويجي الجديد.', 'celebrate');
       }
     },
-    [notify, pushCustomerNotification],
+    [notify, promotions, pushCustomerNotification],
   );
 
   const deletePromotion = useCallback(
@@ -1559,15 +1749,17 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const saveBanner = useCallback(
     (banner: Omit<PromoBanner, 'id'> & {id?: string}) => {
-      if (banner.id) {
-        setBanners((prev) => prev.map((b) => (b.id === banner.id ? {...b, ...banner, id: b.id} : b)));
+      const targetId = banner.id || `ban-${Date.now()}`;
+      const alreadyExists = banners.some((b) => b.id === targetId);
+      if (alreadyExists) {
+        setBanners((prev) => prev.map((b) => (b.id === targetId ? {...b, ...banner, id: targetId} : b)));
         notify('تم تحديث البانر الإعلاني.', 'success');
       } else {
-        setBanners((prev) => [...prev, {...banner, id: `ban-${Date.now()}`}]);
+        setBanners((prev) => [...prev, {...banner, id: targetId}]);
         notify('تمت إضافة البانر الجديد.', 'success');
       }
     },
-    [notify],
+    [banners, notify],
   );
 
   const deleteBanner = useCallback(
@@ -1625,8 +1817,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         }
       }
 
-      if (offer.id) {
-        setOffers((prev) => prev.map((o) => (o.id === offer.id ? fullOffer : o)));
+      const alreadyExists = offers.some((o) => o.id === targetId);
+      if (alreadyExists) {
+        setOffers((prev) => prev.map((o) => (o.id === targetId ? fullOffer : o)));
         notify('تم تحديث العرض محلياً.', 'success');
       } else {
         setOffers((prev) => [fullOffer, ...prev]);
@@ -1634,7 +1827,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       }
       return true;
     },
-    [adminAuth.status, handleAdminApiError, notify],
+    [adminAuth.status, handleAdminApiError, notify, offers],
   );
 
   const toggleOfferActive = useCallback(
@@ -1800,10 +1993,13 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     requestBrowserNotificationPermission,
     adminAuth,
     remoteSync,
+    mediaAssets,
     loginAdmin,
     logoutAdmin,
     refreshPublicCatalog,
     refreshAdminData,
+    uploadMediaAsset,
+    archiveMediaAsset,
     saveProduct,
     deleteProduct,
     toggleProductActive,

@@ -234,6 +234,38 @@ export function clearFailedLogins(request: Request): void {
   failedLoginAttempts.delete(getClientKey(request));
 }
 
+const UPLOAD_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_UPLOADS_PER_WINDOW = 30;
+const uploadAttempts = new Map<string, { count: number; resetAt: number }>();
+
+export function isUploadRateLimited(request: Request): boolean {
+  const nowMs = Date.now();
+  if (uploadAttempts.size >= 256) {
+    for (const [k, v] of uploadAttempts.entries()) {
+      if (v.resetAt <= nowMs) uploadAttempts.delete(k);
+    }
+  }
+  const key = getClientKey(request);
+  const entry = uploadAttempts.get(key);
+  if (!entry) return false;
+  if (entry.resetAt <= nowMs) {
+    uploadAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= MAX_UPLOADS_PER_WINDOW;
+}
+
+export function recordUploadAttempt(request: Request): void {
+  const nowMs = Date.now();
+  const key = getClientKey(request);
+  const existing = uploadAttempts.get(key);
+  if (!existing || existing.resetAt <= nowMs) {
+    uploadAttempts.set(key, { count: 1, resetAt: nowMs + UPLOAD_WINDOW_MS });
+  } else {
+    existing.count += 1;
+  }
+}
+
 export async function requireAdminSession(request: Request, env: Env): Promise<AdminSessionPayload | null> {
   const config = getAuthConfigStatus(env);
   if (!config.configured || !env.SESSION_SECRET) return null;

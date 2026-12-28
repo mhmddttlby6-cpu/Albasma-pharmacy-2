@@ -63,6 +63,8 @@ export function AdminProducts() {
     categories,
     brands,
     settings,
+    adminAuth,
+    uploadMediaAsset,
     saveProduct,
     deleteProduct,
     toggleProductActive,
@@ -75,6 +77,7 @@ export function AdminProducts() {
   const [editing, setEditing] = useState<ProductFormState | null>(null);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingImages, setUploadingImages] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [imageUrlInput, setImageUrlInput] = useState('');
 
@@ -94,6 +97,7 @@ export function AdminProducts() {
     const defaultBrand = brands[0];
     setFormError('');
     setEditing({
+      id: `prod-${Date.now()}`,
       sku: `ALB-${Math.floor(1000 + Math.random() * 9000)}`,
       nameAr: '',
       nameEn: '',
@@ -171,9 +175,40 @@ export function AdminProducts() {
     });
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []) as File[];
+    e.target.value = '';
     if (files.length === 0 || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editing.id || `prod-${Date.now()}`;
+      if (!editing.id) {
+        setEditing((prev) => (prev ? {...prev, id: entityId} : null));
+      }
+      setUploadingImages(true);
+      let nextSortOrder = editing.images.length;
+      for (const file of files) {
+        const uploaded = await uploadMediaAsset({
+          file,
+          entityType: 'product',
+          entityId,
+          sortOrder: nextSortOrder,
+        });
+        if (uploaded?.imageUrl) {
+          nextSortOrder += 1;
+          setEditing((prev) => {
+            if (!prev) return null;
+            const nextImages = prev.images.includes(uploaded.imageUrl)
+              ? prev.images
+              : [...prev.images, uploaded.imageUrl];
+            return {...prev, id: prev.id || entityId, image: nextImages[0], images: nextImages};
+          });
+        }
+      }
+      setUploadingImages(false);
+      return;
+    }
+
     files.forEach((file) => {
       if (file.size > 600 * 1024) {
         notify(`«${file.name}» أكبر من 600 كيلوبايت. يرجى ضغط الصورة قبل الرفع.`, 'warning');
@@ -195,12 +230,34 @@ export function AdminProducts() {
       };
       reader.readAsDataURL(file);
     });
-    e.target.value = '';
   };
 
-  const handleReplaceImageAt = (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReplaceImageAt = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editing.id || `prod-${Date.now()}`;
+      setUploadingImages(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'product',
+        entityId,
+        sortOrder: index,
+      });
+      setUploadingImages(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => {
+          if (!prev) return null;
+          const nextImages = [...prev.images];
+          nextImages[index] = uploaded.imageUrl;
+          return {...prev, id: prev.id || entityId, image: nextImages[0], images: nextImages};
+        });
+      }
+      return;
+    }
+
     if (file.size > 600 * 1024) {
       notify('حجم الصورة كبير للتخزين المحلي. يرجى اختيار صورة أصغر من 600 كيلوبايت.', 'warning');
       return;
@@ -221,7 +278,6 @@ export function AdminProducts() {
       }
     };
     reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const moveGalleryImage = (index: number, delta: number) => {
@@ -783,14 +839,23 @@ export function AdminProducts() {
                   <label className="text-xs font-bold text-[#354B5C]">
                     معرض صور المنتج ({editing.images.length} صور · الأولى هي الرئيسية)
                   </label>
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5F1F6] text-xs font-bold text-[#1D6F8A] cursor-pointer hover:opacity-90">
+                  <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5F1F6] text-xs font-bold text-[#1D6F8A] hover:opacity-90 ${uploadingImages ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                     <Upload className="w-3.5 h-3.5" />
-                    <span>إضافة صور متعددة</span>
+                    <span>
+                      {uploadingImages
+                        ? isRtl
+                          ? 'جاري الرفع إلى Drive...'
+                          : 'Uploading...'
+                        : isRtl
+                        ? 'إضافة صور متعددة'
+                        : 'Upload Images'}
+                    </span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       multiple
-                      onChange={handleImageUpload}
+                      disabled={uploadingImages}
+                      onChange={(e) => void handleImageUpload(e)}
                       className="hidden"
                     />
                   </label>
@@ -828,9 +893,13 @@ export function AdminProducts() {
                   </button>
                 </div>
                 <p className="text-[11px] text-[#6C808F]">
-                  {isRtl
-                    ? 'للمزامنة مع Google Sheets استخدم رابط HTTPS أو صورة جاهزة (رفع الملفات المحلية Base64 غير مدعوم بعد).'
-                    : 'Use an HTTPS URL or preset for Google Sheets sync (base64 file uploads are not synced yet).'}
+                  {adminAuth.status === 'authenticated'
+                    ? isRtl
+                      ? 'تُضغط الصور وتُرفع بأمان إلى Google Drive (JPEG/PNG/WebP فقط)، أو يمكنك لصق رابط HTTPS أو اختيار صورة جاهزة.'
+                      : 'Images are compressed and uploaded securely to Google Drive (JPEG/PNG/WebP only), or paste an HTTPS URL.'
+                    : isRtl
+                    ? 'الوضع المحلي: تُحفظ الصور في المتصفح (أقل من 600KB) أو اختر صورة جاهزة / رابط HTTPS.'
+                    : 'Local mode: images stay in browser storage (<600KB), or use an HTTPS URL or preset.'}
                 </p>
 
                 {/* Ordered Gallery Manager */}
@@ -843,7 +912,12 @@ export function AdminProducts() {
                       }`}
                     >
                       <div className="relative aspect-[4/3] bg-[#EDF5F9]">
-                        <img src={imgUrl} alt={`صورة ${idx + 1}`} className="w-full h-full object-cover" />
+                        <img
+                          src={imgUrl}
+                          alt={`صورة ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
                         {idx === 0 && (
                           <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded bg-[#1D6F8A] text-white text-[10px] font-bold">
                             رئيسية
@@ -889,8 +963,9 @@ export function AdminProducts() {
                             <Upload className="w-3.5 h-3.5" />
                             <input
                               type="file"
-                              accept="image/*"
-                              onChange={(e) => handleReplaceImageAt(idx, e)}
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={uploadingImages}
+                              onChange={(e) => void handleReplaceImageAt(idx, e)}
                               className="hidden"
                             />
                           </label>

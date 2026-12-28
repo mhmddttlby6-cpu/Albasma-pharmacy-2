@@ -45,6 +45,7 @@ export function LogoMark({
       <img
         src={logoUrl}
         alt={alt}
+        referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         style={sizeStyle}
         className={`${heightPx ? 'w-auto' : className} object-contain ${

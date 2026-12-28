@@ -26,7 +26,7 @@ export interface Env {
 }
 
 /** Public read-only sections supported by doGet(e) in apps-script/Code.gs */
-export type PublicAppsScriptSection = 'health' | 'products' | 'categories' | 'offers' | 'settings';
+export type PublicAppsScriptSection = 'health' | 'products' | 'categories' | 'offers' | 'settings' | 'media';
 
 /** Exact doPost(e) section/op pairs implemented in apps-script/Code.gs */
 export type AppsScriptPostOperation =
@@ -47,7 +47,20 @@ export type AppsScriptPostOperation =
   | { section: 'settings'; op: 'set'; payload: { key: string; value: unknown } }
   | { section: 'orders'; op: 'list'; payload?: Record<string, never> }
   | { section: 'orderitems'; op: 'list'; payload?: { orderId?: string } }
-  | { section: 'inventory'; op: 'adjustStock'; payload: { productId: string; delta: number } };
+  | { section: 'inventory'; op: 'adjustStock'; payload: { productId: string; delta: number } }
+  | { section: 'media'; op: 'list'; payload?: { entityType?: string; entityId?: string } }
+  | {
+      section: 'media';
+      op: 'upload';
+      payload: {
+        entityType: 'product' | 'category' | 'promotion' | 'banner' | 'logo';
+        entityId: string;
+        mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+        dataBase64: string;
+        sortOrder?: number;
+      };
+    }
+  | { section: 'media'; op: 'archive'; payload: { id: string } };
 
 export interface AppsScriptErrorBody {
   ok: false;

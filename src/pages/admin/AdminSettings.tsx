@@ -11,6 +11,7 @@ export function AdminSettings() {
     settings,
     remoteSync,
     adminAuth,
+    uploadMediaAsset,
     updateSettings,
     restoreSampleData,
     pushCustomerNotification,
@@ -20,6 +21,7 @@ export function AdminSettings() {
 
   const [form, setForm] = useState<PharmacySettings>({...settings});
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [ntfTitle, setNtfTitle] = useState('');
@@ -30,9 +32,28 @@ export function AdminSettings() {
     setForm({...settings});
   }, [settings]);
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    if (adminAuth.status === 'authenticated') {
+      setUploadingLogo(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'logo',
+        entityId: 'pharmacy-logo',
+        sortOrder: 0,
+        preserveTransparency: true,
+        maxDimension: 640,
+      });
+      setUploadingLogo(false);
+      if (uploaded?.imageUrl) {
+        setForm((prev) => ({...prev, logoUrl: uploaded.imageUrl}));
+      }
+      return;
+    }
+
     if (file.size > 400 * 1024) {
       notify(
         isRtl
@@ -116,15 +137,33 @@ export function AdminSettings() {
               {isRtl ? 'شعار صيدلية البسمة المركزية' : 'Pharmacy Logo'}
             </h2>
             <p className="text-xs text-[#6C808F]">
-              {isRtl
-                ? 'ارفع شعار الصيدلية (PNG / SVG / JPG أقل من 400KB). إذا تُرك فارغاً يظهر الشعار الافتراضي الأنيق.'
+              {adminAuth.status === 'authenticated'
+                ? isRtl
+                  ? 'ارفع شعار الصيدلية (PNG / JPG / WebP — يُحفظ في Google Drive مع حظر SVG). إذا تُرك فارغاً يظهر الشعار الافتراضي.'
+                  : 'Upload your pharmacy logo (PNG / JPG / WebP to Google Drive; SVG blocked). Defaults to the emblem.'
+                : isRtl
+                ? 'ارفع شعار الصيدلية (PNG / WebP / JPG أقل من 400KB). إذا تُرك فارغاً يظهر الشعار الافتراضي الأنيق.'
                 : 'Upload your pharmacy logo (max 400KB). Defaults to the crisp medical cross emblem.'}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDF5F9] hover:bg-[#DFEEF5] text-xs font-semibold text-[#1D6F8A] cursor-pointer btn-press">
+              <label className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDF5F9] hover:bg-[#DFEEF5] text-xs font-semibold text-[#1D6F8A] btn-press ${uploadingLogo ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
                 <Upload className="w-3.5 h-3.5" />
-                <span>{isRtl ? 'رفع شعار الصيدلية' : 'Upload Logo'}</span>
-                <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                <span>
+                  {uploadingLogo
+                    ? isRtl
+                      ? 'جاري الرفع إلى Drive...'
+                      : 'Uploading...'
+                    : isRtl
+                    ? 'رفع شعار الصيدلية'
+                    : 'Upload Logo'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingLogo}
+                  onChange={(e) => void handleLogoUpload(e)}
+                  className="hidden"
+                />
               </label>
               {form.logoUrl && (
                 <button
@@ -463,7 +502,7 @@ export function AdminSettings() {
           <p>
             {isRtl ? 'الأوراق النشطة:' : 'Synced Sheets:'}{' '}
             <span className="font-mono font-semibold text-[#1E3140]">
-              Products (12 cols), Categories (5 cols), Offers ({remoteSync.offersSheetExists ? 'active' : 'created on first write'}), Settings
+              Products (12 cols), Categories (5 cols), Offers ({remoteSync.offersSheetExists ? 'active' : 'created on first write'}), Media ({remoteSync.mediaSheetExists ? 'active' : 'created on first upload'}), Settings
             </span>
           </p>
           <p className="leading-relaxed">

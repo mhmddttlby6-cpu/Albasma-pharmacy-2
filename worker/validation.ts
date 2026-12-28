@@ -374,3 +374,126 @@ export function validateStockAdjustment(input: unknown): { productId: string; de
   }
   return { productId, delta };
 }
+
+export type MediaEntityType = 'product' | 'category' | 'promotion' | 'banner' | 'logo';
+export type AllowedMediaMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
+
+export const ALLOWED_MEDIA_ENTITY_TYPES = new Set<MediaEntityType>([
+  'product',
+  'category',
+  'promotion',
+  'banner',
+  'logo',
+]);
+
+export const ALLOWED_MEDIA_MIME_TYPES = new Set<AllowedMediaMimeType>([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+export const MAX_MEDIA_BINARY_BYTES = 2 * 1024 * 1024; // 2 MB
+
+function verifyMagicBytes(bytes: Uint8Array, mimeType: AllowedMediaMimeType): boolean {
+  if (bytes.length < 12) return false;
+  if (mimeType === 'image/jpeg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && // RIFF
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50 // WEBP
+    );
+  }
+  return false;
+}
+
+export function validateMediaEntityType(value: unknown, field = 'entityType'): MediaEntityType {
+  if (typeof value !== 'string') {
+    throw new ValidationError(field, `Field "${field}" must be a string.`);
+  }
+  const normalized = value.trim().toLowerCase() as MediaEntityType;
+  if (!ALLOWED_MEDIA_ENTITY_TYPES.has(normalized)) {
+    throw new ValidationError(field, 'Unsupported media entityType.');
+  }
+  return normalized;
+}
+
+export function validateMediaUploadPayload(input: unknown): {
+  entityType: MediaEntityType;
+  entityId: string;
+  mimeType: AllowedMediaMimeType;
+  dataBase64: string;
+  sortOrder?: number;
+} {
+  const obj = asRecord(input);
+  const entityType = validateMediaEntityType(obj.entityType, 'entityType');
+  const entityId = requireSafeId(obj.entityId, 'entityId', 120);
+
+  if (typeof obj.mimeType !== 'string') {
+    throw new ValidationError('mimeType', 'Field "mimeType" must be a string.');
+  }
+  const mimeType = obj.mimeType.trim().toLowerCase() as AllowedMediaMimeType;
+  if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
+    throw new ValidationError('mimeType', 'Only JPEG, PNG, and WebP images are allowed. SVG is blocked.');
+  }
+
+  if (typeof obj.dataBase64 !== 'string') {
+    throw new ValidationError('dataBase64', 'Field "dataBase64" must be a base64 string.');
+  }
+  const dataBase64 = obj.dataBase64.trim();
+  if (!dataBase64 || dataBase64.startsWith('data:')) {
+    throw new ValidationError('dataBase64', 'Provide raw base64 image data without a data: URL prefix.');
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+    throw new ValidationError('dataBase64', 'Image payload is not valid base64.');
+  }
+
+  // Decode and inspect magic bytes before forwarding to Google Apps Script.
+  let decoded: Uint8Array;
+  try {
+    const binary = atob(dataBase64);
+    if (binary.length < 12) {
+      throw new ValidationError('dataBase64', 'Image payload is empty or invalid.');
+    }
+    if (binary.length > MAX_MEDIA_BINARY_BYTES) {
+      throw new ValidationError('dataBase64', 'Image exceeds maximum allowed size (2 MB).');
+    }
+    decoded = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      decoded[i] = binary.charCodeAt(i);
+    }
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+    throw new ValidationError('dataBase64', 'Failed to decode base64 image data.');
+  }
+
+  if (!verifyMagicBytes(decoded, mimeType)) {
+    throw new ValidationError('dataBase64', 'Image file signature does not match declared MIME type.');
+  }
+
+  const out: {
+    entityType: MediaEntityType;
+    entityId: string;
+    mimeType: AllowedMediaMimeType;
+    dataBase64: string;
+    sortOrder?: number;
+  } = {
+    entityType,
+    entityId,
+    mimeType,
+    dataBase64,
+  };
+
+  if (obj.sortOrder !== undefined && obj.sortOrder !== null && obj.sortOrder !== '') {
+    out.sortOrder = requireNonNegativeInteger(obj.sortOrder, 'sortOrder');
+  }
+
+  return out;
+}

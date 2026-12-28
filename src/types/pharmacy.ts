@@ -168,6 +168,7 @@ export interface Offer {
   categoryId?: string;
   productIds?: string[];
   targetAudience?: TargetAudience;
+  image?: string;
 }
 
 export interface PromoBanner {

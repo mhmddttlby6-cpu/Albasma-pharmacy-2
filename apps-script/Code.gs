@@ -26,6 +26,7 @@
  */
 
 var DEFAULT_SPREADSHEET_ID = '199A50WKRiAd2aYVGt1BsAozeeHFwSXEWat2lHAidfQg';
+var DEFAULT_DRIVE_ROOT_FOLDER_ID = '1KbA_RPcDR19pBixD4aQvzfElwSzE09dA';
 
 var SHEET_NAMES = {
   PRODUCTS: 'Products',
@@ -34,6 +35,7 @@ var SHEET_NAMES = {
   ORDERS: 'Orders',
   ORDER_ITEMS: 'OrderItems',
   SETTINGS: 'Settings',
+  MEDIA: 'Media',
 };
 
 /**
@@ -121,10 +123,52 @@ var OFFER_PUBLIC_COLUMNS = [
   'active',
 ];
 
+var MEDIA_HEADERS = [
+  'id',
+  'driveFileId',
+  'imageUrl',
+  'entityType',
+  'entityId',
+  'fileName',
+  'mimeType',
+  'sizeBytes',
+  'folderId',
+  'folderName',
+  'sortOrder',
+  'sha256',
+  'active',
+  'createdAt',
+];
+
+var MEDIA_PUBLIC_COLUMNS = [
+  'id',
+  'imageUrl',
+  'entityType',
+  'entityId',
+  'sortOrder',
+  'active',
+];
+
+var MEDIA_ALLOWED_MIME = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+var MEDIA_FOLDER_BY_ENTITY = {
+  product: 'products',
+  category: 'categories',
+  promotion: 'promotions',
+  banner: 'banners',
+  logo: 'storefront',
+};
+
 var PRIVATE_KEY_PATTERN_ = /(secret|token|password|passwd|apikey|api_key|credential|private|admin|webhook|script|shared_key|internal|auth)/i;
 var SAFE_IDENTIFIER_PATTERN_ = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 var MIN_SHARED_KEY_LENGTH = 16;
-var MAX_POST_BODY_BYTES = 102400; // 100 KB
+var MAX_POST_BODY_BYTES = 102400; // 100 KB for standard JSON operations
+var MAX_MEDIA_POST_BODY_BYTES = 2900000; // ~2.9 MB strictly for media.upload base64 payload
+var MAX_MEDIA_BYTES = 2 * 1024 * 1024; // 2 MB decoded binary image max
 var MAX_STOCK_DELTA = 100000;
 var MAX_SETTING_VALUE_LENGTH = 45000;
 var LOCK_TIMEOUT_MS = 15000;
@@ -208,6 +252,16 @@ function doGet(e) {
       });
     }
 
+    if (section === 'media') {
+      var publicMedia = readPublicMedia_(ss);
+      return jsonResponse({
+        ok: true,
+        section: 'media',
+        count: publicMedia.length,
+        data: publicMedia,
+      });
+    }
+
     if (!section) {
       // Combined public storefront read (no private tabs or settings).
       return jsonResponse({
@@ -218,6 +272,7 @@ function doGet(e) {
           categories: readPublicCategories_(ss),
           offers: readPublicOffers_(ss),
           settings: readPublicSettings_(ss),
+          media: readPublicMedia_(ss),
         },
       });
     }
@@ -253,7 +308,8 @@ function doGet(e) {
  */
 function doPost(e) {
   try {
-    var body = parseJsonBody_(e);
+    var parsedInfo = parseJsonBodyWithLimit_(e, MAX_MEDIA_POST_BODY_BYTES);
+    var body = parsedInfo ? parsedInfo.data : null;
     if (!body) {
       return errorResponse('INVALID_JSON', 'Request body must be valid JSON object.');
     }
@@ -271,6 +327,11 @@ function doPost(e) {
 
     if (!section || !op) {
       return errorResponse('INVALID_REQUEST', 'Both "section" and "op" are required.');
+    }
+
+    // Keep strict 100 KB limit for all non-upload POST operations.
+    if (!(section === 'media' && op === 'upload') && parsedInfo.rawLength > MAX_POST_BODY_BYTES) {
+      return errorResponse('PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
     }
 
     var ss = openSpreadsheet_();
@@ -473,9 +534,40 @@ function doPost(e) {
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for inventory.');
     }
 
-    // --- Media / Drive Uploads (explicitly deferred from Phase 1) ---
+    // --- Media / Google Drive Uploads (additive Media tab; per-file public view only) ---
     if (section === 'media') {
-      return errorResponse('NOT_IMPLEMENTED', 'Google Drive uploads are deferred to a later approved phase.');
+      if (op === 'list') {
+        var mediaSheet = ss.getSheetByName(SHEET_NAMES.MEDIA);
+        var allMedia = mediaSheet ? sheetToObjects(mediaSheet) : [];
+        var filterType = normalizeSection_(payload.entityType);
+        var filterEntityId = payload.entityId !== undefined ? String(payload.entityId).trim() : '';
+        var filteredMedia = allMedia.filter(function (row) {
+          if (filterType && normalizeSection_(row.entityType) !== filterType) return false;
+          if (filterEntityId && String(row.entityId === null || row.entityId === undefined ? '' : row.entityId).trim() !== filterEntityId) return false;
+          return true;
+        });
+        return jsonResponse({
+          ok: true,
+          section: 'media',
+          op: 'list',
+          exists: Boolean(mediaSheet),
+          count: filteredMedia.length,
+          data: filteredMedia,
+        });
+      }
+      if (op === 'upload') {
+        return withWriteLock_(function () {
+          var uploaded = uploadMedia_(ss, payload);
+          return jsonResponse({ ok: true, section: 'media', op: 'upload', data: uploaded });
+        });
+      }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archivedMedia = setRecordActive_(ss, SHEET_NAMES.MEDIA, payload.id, false, false);
+          return jsonResponse({ ok: true, section: 'media', op: 'archive', data: archivedMedia });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for media.');
     }
 
     return errorResponse('INVALID_SECTION', 'Unsupported section.');
@@ -615,6 +707,43 @@ function readPublicSettings_(ss) {
         value: row.value,
       };
     });
+}
+
+/**
+ * Returns ONLY active Media records with strictly necessary public storefront fields.
+ * Never creates the Media tab on GET and never exposes driveFileId, folderId, or fileName.
+ */
+function readPublicMedia_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.MEDIA);
+  if (!sheet) return [];
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return [];
+  var headerInfo = getSheetHeaders_(sheet);
+  if (headerInfo.indexByName.active === undefined || headerInfo.indexByName.imageUrl === undefined) {
+    return [];
+  }
+
+  var rows = sheetToObjects(sheet);
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!isActiveFlag_(row.active)) continue;
+    var url = String(row.imageUrl === null || row.imageUrl === undefined ? '' : row.imageUrl).trim();
+    if (!url || (url.indexOf('https://') !== 0 && !(url.charAt(0) === '/' && url.charAt(1) !== '/'))) continue;
+    var sortNum = Number(row.sortOrder);
+    out.push({
+      id: String(row.id || '').trim(),
+      imageUrl: url,
+      entityType: normalizeSection_(row.entityType),
+      entityId: String(row.entityId || '').trim(),
+      sortOrder: isFinite(sortNum) && sortNum >= 0 ? Math.floor(sortNum) : 0,
+    });
+  }
+  out.sort(function (a, b) {
+    return a.sortOrder - b.sortOrder;
+  });
+  return out;
 }
 
 /* ============================================================================
@@ -975,6 +1104,253 @@ function adjustProductStock_(ss, payload) {
 }
 
 /* ============================================================================
+ * Google Drive Media Management (Additive Media Tab; Per-File Public View Only)
+ * ========================================================================== */
+
+/**
+ * Manual setup helper: run once from Apps Script editor to trigger Google's
+ * Drive permission prompt and confirm DRIVE_ROOT_FOLDER_ID is accessible.
+ */
+function checkDriveFolderAccess_() {
+  var folder = openDriveRootFolder_();
+  return {
+    ok: true,
+    folderName: folder.getName(),
+    canRead: true,
+  };
+}
+
+function openDriveRootFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var configured = String(props.getProperty('DRIVE_ROOT_FOLDER_ID') || '').trim();
+  var folderId = configured || DEFAULT_DRIVE_ROOT_FOLDER_ID;
+  if (!folderId) {
+    throw makeAppError_('SERVER_MISCONFIGURED', 'DRIVE_ROOT_FOLDER_ID is not configured.');
+  }
+  try {
+    return DriveApp.getFolderById(folderId);
+  } catch (err) {
+    throw makeAppError_('DRIVE_UNAVAILABLE', 'Configured Google Drive folder could not be accessed.');
+  }
+}
+
+function getOrCreateMediaSubfolder_(rootFolder, folderName) {
+  var iter = rootFolder.getFoldersByName(folderName);
+  while (iter.hasNext()) {
+    var existing = iter.next();
+    if (!existing.isTrashed()) {
+      return existing;
+    }
+  }
+  // Subfolder inherits private permissions from root folder (never made public).
+  return rootFolder.createFolder(folderName);
+}
+
+function ensureMediaSheet_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.MEDIA);
+  if (sheet) return sheet;
+  sheet = ss.insertSheet(SHEET_NAMES.MEDIA);
+  sheet.getRange(1, 1, 1, MEDIA_HEADERS.length).setValues([MEDIA_HEADERS]);
+  return sheet;
+}
+
+function bytesToHex_(signedBytes) {
+  var hex = '';
+  for (var i = 0; i < signedBytes.length; i++) {
+    var b = signedBytes[i] & 0xff;
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+
+function verifyImageMagicBytes_(signedBytes, mimeType) {
+  if (!signedBytes || signedBytes.length < 12) return false;
+  var b0 = signedBytes[0] & 0xff;
+  var b1 = signedBytes[1] & 0xff;
+  var b2 = signedBytes[2] & 0xff;
+  var b3 = signedBytes[3] & 0xff;
+
+  if (mimeType === 'image/jpeg') {
+    return b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 &&
+      (signedBytes[4] & 0xff) === 0x0d && (signedBytes[5] & 0xff) === 0x0a &&
+      (signedBytes[6] & 0xff) === 0x1a && (signedBytes[7] & 0xff) === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 && // RIFF
+      (signedBytes[8] & 0xff) === 0x57 && (signedBytes[9] & 0xff) === 0x45 && // WE
+      (signedBytes[10] & 0xff) === 0x42 && (signedBytes[11] & 0xff) === 0x50 // BP
+    );
+  }
+  return false;
+}
+
+function buildPublicDriveThumbnailUrl_(fileId) {
+  return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=w1200';
+}
+
+function uploadMedia_(ss, payload) {
+  var entityType = normalizeSection_(payload.entityType);
+  if (!Object.prototype.hasOwnProperty.call(MEDIA_FOLDER_BY_ENTITY, entityType)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Unsupported entityType for media upload.');
+  }
+  var entityId = requireSafeIdentifier_(payload.entityId, 'entityId', 120);
+  var mimeType = String(payload.mimeType || '').trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(MEDIA_ALLOWED_MIME, mimeType)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Only JPEG, PNG, and WebP images are allowed.');
+  }
+  var ext = MEDIA_ALLOWED_MIME[mimeType];
+
+  var dataBase64 = typeof payload.dataBase64 === 'string' ? payload.dataBase64.trim() : '';
+  if (!dataBase64 || dataBase64.indexOf('data:') === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'Raw base64 image data is required.');
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Image data is not valid base64.');
+  }
+
+  var sortOrder = 0;
+  if (payload.sortOrder !== undefined && payload.sortOrder !== null && payload.sortOrder !== '') {
+    sortOrder = requireNonNegativeInteger_(payload.sortOrder, 'sortOrder');
+  }
+
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(dataBase64);
+  } catch (err) {
+    throw makeAppError_('VALIDATION_ERROR', 'Failed to decode base64 image data.');
+  }
+  if (!bytes || bytes.length < 12) {
+    throw makeAppError_('VALIDATION_ERROR', 'Image file is empty or invalid.');
+  }
+  if (bytes.length > MAX_MEDIA_BYTES) {
+    throw makeAppError_('PAYLOAD_TOO_LARGE', 'Image file exceeds maximum allowed size (2 MB).');
+  }
+  if (!verifyImageMagicBytes_(bytes, mimeType)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Image file content does not match declared MIME type.');
+  }
+
+  var digestBytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes);
+  var sha256 = bytesToHex_(digestBytes);
+
+  var sheet = ensureMediaSheet_(ss);
+  var headerInfo = getSheetHeaders_(sheet);
+  if (headerInfo.indexByName.id === undefined || headerInfo.indexByName.driveFileId === undefined) {
+    throw makeAppError_('SCHEMA_MISMATCH', 'Media sheet is missing required headers.');
+  }
+
+  // Deduplicate identical active image uploads for the same entity (prevents duplicate Drive files).
+  var existingRows = sheetToObjects(sheet);
+  for (var i = 0; i < existingRows.length; i++) {
+    var r = existingRows[i];
+    if (!isActiveFlag_(r.active)) continue;
+    if (
+      normalizeSection_(r.entityType) === entityType &&
+      String(r.entityId || '').trim() === entityId &&
+      String(r.sha256 || '').trim() === sha256 &&
+      String(r.driveFileId || '').trim() !== ''
+    ) {
+      var existingDriveId = String(r.driveFileId).trim();
+      var stillAvailable = false;
+      try {
+        var existingFile = DriveApp.getFileById(existingDriveId);
+        stillAvailable = !existingFile.isTrashed();
+      } catch (ignore) {
+        stillAvailable = false;
+      }
+      if (stillAvailable) {
+        return {
+          id: String(r.id || '').trim(),
+          driveFileId: existingDriveId,
+          imageUrl: String(r.imageUrl || buildPublicDriveThumbnailUrl_(existingDriveId)).trim(),
+          entityType: entityType,
+          entityId: entityId,
+          fileName: String(r.fileName || '').trim(),
+          mimeType: String(r.mimeType || mimeType).trim(),
+          sizeBytes: Number(r.sizeBytes) || bytes.length,
+          folderName: String(r.folderName || MEDIA_FOLDER_BY_ENTITY[entityType]).trim(),
+          sortOrder: Number(r.sortOrder) || 0,
+          active: true,
+          deduplicated: true,
+        };
+      }
+    }
+  }
+
+  var folderName = MEDIA_FOLDER_BY_ENTITY[entityType];
+  var rootFolder = openDriveRootFolder_();
+  var subfolder = getOrCreateMediaSubfolder_(rootFolder, folderName);
+
+  var now = new Date();
+  var nowIso = now.toISOString();
+  var randSuffix = Math.random().toString(36).slice(2, 6);
+  var safeEntityToken = entityId.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 40) || 'asset';
+  var safeFileName = entityType + '_' + safeEntityToken + '_' + now.getTime() + '_' + randSuffix + '.' + ext;
+  var mediaId = 'med-' + now.getTime() + '-' + randSuffix;
+
+  var blob = Utilities.newBlob(bytes, mimeType, safeFileName);
+  var createdFile;
+  try {
+    createdFile = subfolder.createFile(blob);
+    // Grant public VIEW access ONLY to this individual image file (never to folders).
+    createdFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (err) {
+    throw makeAppError_('DRIVE_UPLOAD_FAILED', 'Failed to save image to Google Drive.');
+  }
+
+  var driveFileId = createdFile.getId();
+  var imageUrl = buildPublicDriveThumbnailUrl_(driveFileId);
+  var record = {
+    id: mediaId,
+    driveFileId: driveFileId,
+    imageUrl: imageUrl,
+    entityType: entityType,
+    entityId: entityId,
+    fileName: sanitizeFormulaText_(safeFileName),
+    mimeType: mimeType,
+    sizeBytes: bytes.length,
+    folderId: subfolder.getId(),
+    folderName: folderName,
+    sortOrder: sortOrder,
+    sha256: sha256,
+    active: true,
+    createdAt: nowIso,
+  };
+
+  try {
+    writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, null, {}, record);
+  } catch (sheetErr) {
+    // Do NOT permanently delete Drive files automatically; flag description for admin review.
+    try {
+      createdFile.setDescription('ORPHAN_MEDIA_RECORD_FAILED:' + mediaId);
+    } catch (ignore) {
+      // No-op
+    }
+    throw sheetErr;
+  }
+
+  return {
+    id: mediaId,
+    driveFileId: driveFileId,
+    imageUrl: imageUrl,
+    entityType: entityType,
+    entityId: entityId,
+    fileName: safeFileName,
+    mimeType: mimeType,
+    sizeBytes: bytes.length,
+    folderName: folderName,
+    sortOrder: sortOrder,
+    active: true,
+    deduplicated: false,
+  };
+}
+
+/* ============================================================================
  * Spreadsheet, Lock & Security Helpers
  * ========================================================================== */
 
@@ -1187,15 +1563,21 @@ function getHeaderCompatibilityReport_(ss) {
  * ========================================================================== */
 
 function parseJsonBody_(e) {
+  var result = parseJsonBodyWithLimit_(e, MAX_POST_BODY_BYTES);
+  return result ? result.data : null;
+}
+
+function parseJsonBodyWithLimit_(e, maxBytes) {
   if (!e || !e.postData || typeof e.postData.contents !== 'string') return null;
   var raw = e.postData.contents.trim();
   if (!raw) return null;
-  if (raw.length > MAX_POST_BODY_BYTES) {
-    throw makeAppError_('PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+  if (raw.length > maxBytes) {
+    throw makeAppError_('PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size.');
   }
   try {
     var parsed = JSON.parse(raw);
-    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return { data: parsed, rawLength: raw.length };
   } catch (ignore) {
     return null;
   }

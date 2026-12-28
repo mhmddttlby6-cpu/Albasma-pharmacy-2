@@ -1,10 +1,10 @@
 import React, {useState} from 'react';
-import {Calendar, Edit2, Eye, EyeOff, Gift, Percent, Plus, Trash2, X} from 'lucide-react';
+import {Calendar, Edit2, Eye, EyeOff, Gift, Percent, Plus, Trash2, Upload, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {LoyaltyTierId, Promotion, PromotionType, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {isPromotionCurrentlyActive, PROMOTION_TYPE_LABELS} from '../../utils/promotionsEngine';
-import {ConfirmModal} from '../../components/Shared';
+import {ConfirmModal, ProductImage} from '../../components/Shared';
 import {SyncedOffersPanel} from '../../components/SyncedOffersPanel';
 
 const ALL_PROMO_TYPES = Object.keys(PROMOTION_TYPE_LABELS) as PromotionType[];
@@ -14,6 +14,7 @@ interface PromoFormState {
   nameAr: string;
   nameEn: string;
   descriptionAr: string;
+  image: string;
   type: PromotionType;
   discountType: 'percent' | 'fixed';
   discountValue: string;
@@ -42,6 +43,8 @@ export function AdminPromotions() {
     categories,
     brands,
     settings,
+    adminAuth,
+    uploadMediaAsset,
     savePromotion,
     deletePromotion,
     notify,
@@ -50,6 +53,7 @@ export function AdminPromotions() {
 
   const [filterType, setFilterType] = useState<'all' | PromotionType>('all');
   const [editing, setEditing] = useState<PromoFormState | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Promotion | null>(null);
 
   const visiblePromos = promotions
@@ -60,9 +64,11 @@ export function AdminPromotions() {
     const today = new Date().toISOString().split('T')[0];
     const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
     setEditing({
+      id: `promo-${Date.now()}`,
       nameAr: '',
       nameEn: '',
       descriptionAr: '',
+      image: '',
       type: 'product_discount',
       discountType: 'percent',
       discountValue: '15',
@@ -90,6 +96,7 @@ export function AdminPromotions() {
       nameAr: p.nameAr,
       nameEn: p.nameEn,
       descriptionAr: p.descriptionAr,
+      image: p.image || '',
       type: p.type,
       discountType: p.discountType,
       discountValue: String(p.discountValue ?? 0),
@@ -111,6 +118,48 @@ export function AdminPromotions() {
     });
   };
 
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      const entityId = editing.id || `promo-${Date.now()}`;
+      setUploadingImage(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'promotion',
+        entityId,
+        sortOrder: 0,
+      });
+      setUploadingImage(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => (prev ? {...prev, id: prev.id || entityId, image: uploaded.imageUrl} : null));
+      }
+      return;
+    }
+
+    if (file.size > 500 * 1024) {
+      notify(
+        isRtl
+          ? 'حجم الصورة كبير للتخزين المحلي. اختر صورة أصغر من 500 كيلوبايت.'
+          : 'Promotion image too large for localStorage (max 500KB).',
+        'warning',
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => {
+      notify(isRtl ? 'تعذّرت قراءة صورة العرض.' : 'Failed to read promotion image.', 'warning');
+    };
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEditing((prev) => (prev ? {...prev, image: reader.result as string} : null));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const toggleId = (list: string[], id: string) =>
     list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
@@ -126,6 +175,7 @@ export function AdminPromotions() {
       nameAr: editing.nameAr.trim(),
       nameEn: editing.nameEn.trim() || editing.nameAr.trim(),
       descriptionAr: editing.descriptionAr.trim(),
+      image: editing.image.trim() || undefined,
       type: editing.type,
       discountType: editing.discountType,
       discountValue: Math.max(0, Number(editing.discountValue) || 0),
@@ -227,13 +277,21 @@ export function AdminPromotions() {
               <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#E6F4EF] text-[#267E66] flex items-center justify-center shrink-0">
-                      {promo.type === 'bundle' || promo.type === 'buy_x_get_y_free' ? (
-                        <Gift className="w-4 h-4" />
-                      ) : (
-                        <Percent className="w-4 h-4" />
-                      )}
-                    </div>
+                    {promo.image ? (
+                      <ProductImage
+                        src={promo.image}
+                        alt={promo.nameAr}
+                        className="w-11 h-11 rounded-xl border border-[#DCE7EE] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-xl bg-[#E6F4EF] text-[#267E66] flex items-center justify-center shrink-0">
+                        {promo.type === 'bundle' || promo.type === 'buy_x_get_y_free' ? (
+                          <Gift className="w-4 h-4" />
+                        ) : (
+                          <Percent className="w-4 h-4" />
+                        )}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <h2 className="font-bold text-[#1E3140] leading-snug">{promo.nameAr}</h2>
                       <p className="text-[11px] text-[#1D6F8A] font-medium mt-0.5">
@@ -332,7 +390,13 @@ export function AdminPromotions() {
           >
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-[#DCE7EE] flex items-center justify-between z-10">
               <h2 className="text-lg font-bold text-[#1E3140]">
-                {editing.id ? (isRtl ? 'تعديل العرض' : 'Edit Promotion') : isRtl ? 'عرض ترويجي جديد' : 'New Promotion'}
+                {promotions.some((p) => p.id === editing.id)
+                  ? isRtl
+                    ? 'تعديل العرض'
+                    : 'Edit Promotion'
+                  : isRtl
+                  ? 'عرض ترويجي جديد'
+                  : 'New Promotion'}
               </h2>
               <button
                 type="button"
@@ -378,6 +442,65 @@ export function AdminPromotions() {
                   onChange={(e) => setEditing({...editing, descriptionAr: e.target.value})}
                   className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm"
                 />
+              </div>
+
+              <div className="space-y-2 bg-[#F7FAFC] border border-[#DCE7EE] rounded-xl p-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-semibold text-[#354B5C]">
+                    {isRtl ? 'صورة العرض الترويجي (اختياري)' : 'Promotion Image (Optional)'}
+                  </label>
+                  <div className="flex items-center gap-3">
+                    {editing.image && (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({...editing, image: ''})}
+                        className="text-xs font-medium text-[#9E424F] hover:underline"
+                      >
+                        {isRtl ? 'إزالة الصورة' : 'Remove'}
+                      </button>
+                    )}
+                    <label className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D6F8A] hover:underline ${uploadingImage ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingImage
+                          ? isRtl
+                            ? 'جاري الرفع...'
+                            : 'Uploading...'
+                          : adminAuth.status === 'authenticated'
+                          ? isRtl
+                            ? 'رفع إلى Google Drive'
+                            : 'Upload to Drive'
+                          : isRtl
+                          ? 'رفع صورة محلية'
+                          : 'Upload local image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleImageUpload(e)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  {editing.image && (
+                    <ProductImage
+                      src={editing.image}
+                      alt={editing.nameAr || 'معاينة العرض'}
+                      className="w-16 h-12 rounded-lg border border-[#DCE7EE] shrink-0"
+                    />
+                  )}
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={editing.image && !editing.image.startsWith('data:') ? editing.image : ''}
+                    onChange={(e) => setEditing({...editing, image: e.target.value})}
+                    placeholder="https://example.com/promo.jpg (optional)"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-white text-xs focus:border-[#1D6F8A] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div>
