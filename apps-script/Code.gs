@@ -65,8 +65,9 @@ var EXPECTED_HEADERS = {
  * Explicit allowlist of public storefront keys that may be returned by public doGet(?section=settings).
  * Default-deny: any key NOT listed here is treated as private and never exposed publicly.
  *
- * Review your Settings sheet rows before deploying to ensure any contact fields listed below
- * contain only public pharmacy business details (never personal/customer data or secrets).
+ * Review your Settings sheet rows before adding any contact keys below.
+ * `phone`, `whatsapp`, and `address` are intentionally EXCLUDED until explicitly
+ * verified to contain only public pharmacy business details (never personal/private data).
  */
 var PUBLIC_SETTING_KEYS = {
   storeName: true,
@@ -76,9 +77,6 @@ var PUBLIC_SETTING_KEYS = {
   nameEn: true,
   logoUrl: true,
   logoSizePx: true,
-  phone: true,
-  whatsapp: true,
-  address: true,
   city: true,
   openingHours: true,
   currency: true,
@@ -103,8 +101,32 @@ var PUBLIC_SETTING_KEYS = {
   womenPromoSubtitleAr: true,
 };
 
+/**
+ * Explicitly approved public columns if an optional Offers sheet is added later.
+ */
+var OFFER_PUBLIC_COLUMNS = [
+  'id',
+  'title',
+  'titleAr',
+  'titleEn',
+  'description',
+  'descriptionAr',
+  'descriptionEn',
+  'discountPercent',
+  'startDate',
+  'endDate',
+  'categoryId',
+  'productIds',
+  'targetAudience',
+  'active',
+];
+
 var PRIVATE_KEY_PATTERN_ = /(secret|token|password|passwd|apikey|api_key|credential|private|admin|webhook|script|shared_key|internal|auth)/i;
+var SAFE_IDENTIFIER_PATTERN_ = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 var MIN_SHARED_KEY_LENGTH = 16;
+var MAX_POST_BODY_BYTES = 102400; // 100 KB
+var MAX_STOCK_DELTA = 100000;
+var MAX_SETTING_VALUE_LENGTH = 45000;
 var LOCK_TIMEOUT_MS = 15000;
 
 /* ============================================================================
@@ -387,7 +409,9 @@ function doPost(e) {
         var allItems = sheetToObjects(itemsSheet);
         var filterOrderId = payload.orderId !== undefined ? String(payload.orderId).trim() : '';
         var filteredItems = filterOrderId
-          ? allItems.filter(function (row) { return String(row.orderId) === filterOrderId; })
+          ? allItems.filter(function (row) {
+              return String(row.orderId === null || row.orderId === undefined ? '' : row.orderId).trim() === filterOrderId;
+            })
           : allItems;
         return jsonResponse({
           ok: true,
@@ -512,20 +536,26 @@ function readPublicCategories_(ss) {
 function readPublicOffers_(ss) {
   var sheet = ss.getSheetByName(SHEET_NAMES.OFFERS);
   if (!sheet) return [];
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return [];
+  var headerInfo = getSheetHeaders_(sheet);
+  // Require an explicit "active" column so draft/internal rows are never exposed.
+  if (headerInfo.indexByName.active === undefined) return [];
+
+  var allowedCols = OFFER_PUBLIC_COLUMNS.filter(function (col) {
+    return headerInfo.indexByName[col] !== undefined;
+  });
   var rows = sheetToObjects(sheet);
 
-  return rows.filter(function (row) {
-    // If an `active` column exists, require it to be truthy; otherwise include row as-is.
-    if (Object.prototype.hasOwnProperty.call(row, 'active')) {
-      return isActiveFlag_(row.active);
-    }
-    return true;
-  });
+  return rows
+    .filter(function (row) { return isActiveFlag_(row.active); })
+    .map(function (row) { return pickColumns_(row, allowedCols); });
 }
 
 /**
  * Reads ONLY explicitly allowlisted public storefront settings.
- * Any unlisted key or key matching a sensitive pattern is omitted.
+ * Any unlisted key, prototype key, or key matching a sensitive pattern is omitted.
  */
 function readPublicSettings_(ss) {
   var sheet = requireSheet_(ss, SHEET_NAMES.SETTINGS);
@@ -535,7 +565,9 @@ function readPublicSettings_(ss) {
     .filter(function (row) {
       var k = String(row.key || '').trim();
       if (!k) return false;
-      if (!PUBLIC_SETTING_KEYS[k]) return false;
+      if (!Object.prototype.hasOwnProperty.call(PUBLIC_SETTING_KEYS, k) || PUBLIC_SETTING_KEYS[k] !== true) {
+        return false;
+      }
       if (PRIVATE_KEY_PATTERN_.test(k)) return false;
       return true;
     })
@@ -552,7 +584,7 @@ function readPublicSettings_(ss) {
  * ========================================================================== */
 
 function upsertProduct_(ss, payload) {
-  var id = requireNonEmptyString_(payload.id, 'id', 120);
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
   var name = requireNonEmptyString_(payload.name, 'name', 240);
   var price = requireNonNegativeNumber_(payload.price, 'price');
   var stock = requireNonNegativeInteger_(payload.stock, 'stock');
@@ -565,30 +597,58 @@ function upsertProduct_(ss, payload) {
   }
 
   var nowIso = new Date().toISOString();
-  var existingRowIndex = findRowIndexByColumnValue_(sheet, idCol, id);
+  var existingRowIndex = findRowIndexByColumnValueStrict_(sheet, idCol, id);
   var existingObj = existingRowIndex ? rowArrayToObject_(sheet, existingRowIndex, headerInfo.headers) : {};
 
-  var record = {
+  var cleanDescription = toStringOrDefault_(payload.description, existingObj.description || '', 4000);
+  var cleanCategory = toStringOrDefault_(payload.category, existingObj.category || '', 160);
+  var cleanKeywords = toStringOrDefault_(payload.keywords, existingObj.keywords || '', 1000);
+  // Preserve an existing legacy imageUrl on unrelated edits when payload.imageUrl is omitted.
+  var nextImageUrl = payload.imageUrl !== undefined
+    ? sanitizeUrlOrEmpty_(payload.imageUrl)
+    : String(existingObj.imageUrl === undefined || existingObj.imageUrl === null ? '' : existingObj.imageUrl);
+  var nextGender = sanitizeGender_(payload.gender !== undefined ? payload.gender : existingObj.gender);
+  var nextActive = payload.active !== undefined
+    ? parseStrictBoolean_(payload.active, 'active')
+    : (existingRowIndex ? isActiveFlag_(existingObj.active) : true);
+  var createdAt = existingObj.createdAt ? existingObj.createdAt : nowIso;
+
+  var responseRecord = {
     id: id,
-    name: sanitizeFormulaText_(name),
-    description: sanitizeFormulaText_(toStringOrDefault_(payload.description, existingObj.description || '', 4000)),
-    category: sanitizeFormulaText_(toStringOrDefault_(payload.category, existingObj.category || '', 160)),
+    name: name,
+    description: cleanDescription,
+    category: cleanCategory,
     price: price,
     stock: stock,
-    imageUrl: sanitizeUrlOrEmpty_(payload.imageUrl !== undefined ? payload.imageUrl : existingObj.imageUrl),
-    keywords: sanitizeFormulaText_(toStringOrDefault_(payload.keywords, existingObj.keywords || '', 1000)),
-    gender: sanitizeGender_(payload.gender !== undefined ? payload.gender : existingObj.gender),
-    active: payload.active !== undefined ? isActiveFlag_(payload.active) : (existingRowIndex ? isActiveFlag_(existingObj.active) : true),
-    createdAt: existingObj.createdAt ? existingObj.createdAt : nowIso,
+    imageUrl: nextImageUrl,
+    keywords: cleanKeywords,
+    gender: nextGender,
+    active: nextActive,
+    createdAt: createdAt,
     updatedAt: nowIso,
   };
 
-  writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, existingRowIndex, existingObj, record);
-  return record;
+  var sheetRecord = {
+    id: id,
+    name: sanitizeFormulaText_(name),
+    description: sanitizeFormulaText_(cleanDescription),
+    category: sanitizeFormulaText_(cleanCategory),
+    price: price,
+    stock: stock,
+    imageUrl: payload.imageUrl !== undefined ? nextImageUrl : sanitizeFormulaText_(nextImageUrl),
+    keywords: sanitizeFormulaText_(cleanKeywords),
+    gender: nextGender,
+    active: nextActive,
+    createdAt: createdAt,
+    updatedAt: nowIso,
+  };
+
+  writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, existingRowIndex, existingObj, sheetRecord);
+  return responseRecord;
 }
 
 function upsertCategory_(ss, payload) {
-  var id = requireNonEmptyString_(payload.id, 'id', 120);
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
   var name = requireNonEmptyString_(payload.name, 'name', 200);
 
   var sheet = requireSheet_(ss, SHEET_NAMES.CATEGORIES);
@@ -598,24 +658,41 @@ function upsertCategory_(ss, payload) {
     throw makeAppError_('SCHEMA_MISMATCH', 'Categories sheet is missing required "id" header.');
   }
 
-  var existingRowIndex = findRowIndexByColumnValue_(sheet, idCol, id);
+  var existingRowIndex = findRowIndexByColumnValueStrict_(sheet, idCol, id);
   var existingObj = existingRowIndex ? rowArrayToObject_(sheet, existingRowIndex, headerInfo.headers) : {};
 
-  var record = {
+  var cleanDescription = toStringOrDefault_(payload.description, existingObj.description || '', 2000);
+  // Preserve an existing legacy imageUrl on unrelated edits when payload.imageUrl is omitted.
+  var nextImageUrl = payload.imageUrl !== undefined
+    ? sanitizeUrlOrEmpty_(payload.imageUrl)
+    : String(existingObj.imageUrl === undefined || existingObj.imageUrl === null ? '' : existingObj.imageUrl);
+  var nextActive = payload.active !== undefined
+    ? parseStrictBoolean_(payload.active, 'active')
+    : (existingRowIndex ? isActiveFlag_(existingObj.active) : true);
+
+  var responseRecord = {
     id: id,
-    name: sanitizeFormulaText_(name),
-    description: sanitizeFormulaText_(toStringOrDefault_(payload.description, existingObj.description || '', 2000)),
-    imageUrl: sanitizeUrlOrEmpty_(payload.imageUrl !== undefined ? payload.imageUrl : existingObj.imageUrl),
-    active: payload.active !== undefined ? isActiveFlag_(payload.active) : (existingRowIndex ? isActiveFlag_(existingObj.active) : true),
+    name: name,
+    description: cleanDescription,
+    imageUrl: nextImageUrl,
+    active: nextActive,
   };
 
-  writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, existingRowIndex, existingObj, record);
-  return record;
+  var sheetRecord = {
+    id: id,
+    name: sanitizeFormulaText_(name),
+    description: sanitizeFormulaText_(cleanDescription),
+    imageUrl: payload.imageUrl !== undefined ? nextImageUrl : sanitizeFormulaText_(nextImageUrl),
+    active: nextActive,
+  };
+
+  writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, existingRowIndex, existingObj, sheetRecord);
+  return responseRecord;
 }
 
 function setRecordActive_(ss, sheetName, rawId, rawActive, touchUpdatedAt) {
-  var id = requireNonEmptyString_(rawId, 'id', 120);
-  var nextActive = isActiveFlag_(rawActive);
+  var id = requireSafeIdentifier_(rawId, 'id', 120);
+  var nextActive = parseStrictBoolean_(rawActive, 'active');
 
   var sheet = requireSheet_(ss, sheetName);
   var headerInfo = getSheetHeaders_(sheet);
@@ -625,7 +702,7 @@ function setRecordActive_(ss, sheetName, rawId, rawActive, touchUpdatedAt) {
     throw makeAppError_('SCHEMA_MISMATCH', sheetName + ' sheet is missing required "id" or "active" header.');
   }
 
-  var rowIndex = findRowIndexByColumnValue_(sheet, idCol, id);
+  var rowIndex = findRowIndexByColumnValueStrict_(sheet, idCol, id);
   if (!rowIndex) {
     throw makeAppError_('NOT_FOUND', 'Record not found.');
   }
@@ -645,14 +722,32 @@ function setRecordActive_(ss, sheetName, rawId, rawActive, touchUpdatedAt) {
 }
 
 function upsertSetting_(ss, payload) {
-  var key = requireNonEmptyString_(payload.key, 'key', 120);
+  var key = requireSafeIdentifier_(payload.key, 'key', 120);
   var value = payload.value === undefined || payload.value === null ? '' : payload.value;
-  var storedValue = typeof value === 'string'
-    ? sanitizeFormulaText_(value.slice(0, 20000))
-    : (typeof value === 'object' ? JSON.stringify(value) : value);
 
-  if (typeof storedValue === 'string' && storedValue.length > 45000) {
-    throw makeAppError_('VALIDATION_ERROR', 'Setting value exceeds safe cell length limit.');
+  var rawString = '';
+  var storedValue;
+  if (typeof value === 'string') {
+    if (value.length > MAX_SETTING_VALUE_LENGTH) {
+      throw makeAppError_('VALIDATION_ERROR', 'Setting value exceeds maximum allowed length (' + MAX_SETTING_VALUE_LENGTH + ' chars).');
+    }
+    rawString = value;
+    storedValue = sanitizeFormulaText_(rawString);
+  } else if (typeof value === 'object') {
+    rawString = JSON.stringify(value);
+    if (rawString.length > MAX_SETTING_VALUE_LENGTH) {
+      throw makeAppError_('VALIDATION_ERROR', 'Setting value exceeds maximum allowed length (' + MAX_SETTING_VALUE_LENGTH + ' chars).');
+    }
+    storedValue = sanitizeFormulaText_(rawString);
+  } else if (typeof value === 'number') {
+    if (!isFinite(value)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Setting numeric value must be finite.');
+    }
+    storedValue = value;
+  } else if (typeof value === 'boolean') {
+    storedValue = value;
+  } else {
+    throw makeAppError_('VALIDATION_ERROR', 'Unsupported setting value type.');
   }
 
   var sheet = requireSheet_(ss, SHEET_NAMES.SETTINGS);
@@ -663,7 +758,7 @@ function upsertSetting_(ss, payload) {
     throw makeAppError_('SCHEMA_MISMATCH', 'Settings sheet is missing required "key" or "value" header.');
   }
 
-  var rowIndex = findRowIndexByColumnValue_(sheet, keyCol, key);
+  var rowIndex = findRowIndexByColumnValueStrict_(sheet, keyCol, key);
   var existingObj = rowIndex ? rowArrayToObject_(sheet, rowIndex, headerInfo.headers) : {};
   var record = { key: key, value: storedValue };
 
@@ -672,11 +767,8 @@ function upsertSetting_(ss, payload) {
 }
 
 function adjustProductStock_(ss, payload) {
-  var id = requireNonEmptyString_(payload.productId || payload.id, 'productId', 120);
-  var delta = Number(payload.delta);
-  if (!isFinite(delta) || Math.floor(delta) !== delta || delta === 0) {
-    throw makeAppError_('VALIDATION_ERROR', 'delta must be a non-zero integer.');
-  }
+  var id = requireSafeIdentifier_(payload.productId !== undefined ? payload.productId : payload.id, 'productId', 120);
+  var delta = requireNonZeroInteger_(payload.delta, 'delta', MAX_STOCK_DELTA);
 
   var sheet = requireSheet_(ss, SHEET_NAMES.PRODUCTS);
   var headerInfo = getSheetHeaders_(sheet);
@@ -686,13 +778,13 @@ function adjustProductStock_(ss, payload) {
     throw makeAppError_('SCHEMA_MISMATCH', 'Products sheet is missing required "id" or "stock" header.');
   }
 
-  var rowIndex = findRowIndexByColumnValue_(sheet, idCol, id);
+  var rowIndex = findRowIndexByColumnValueStrict_(sheet, idCol, id);
   if (!rowIndex) {
     throw makeAppError_('NOT_FOUND', 'Product not found.');
   }
 
-  var currentStock = Number(sheet.getRange(rowIndex, stockCol + 1).getValue());
-  if (!isFinite(currentStock)) currentStock = 0;
+  var rawCurrentStock = sheet.getRange(rowIndex, stockCol + 1).getValue();
+  var currentStock = parseExistingStockOrThrow_(rawCurrentStock);
 
   var nextStock = currentStock + delta;
   if (nextStock < 0) {
@@ -773,6 +865,29 @@ function findRowIndexByColumnValue_(sheet, colIndexZeroBased, targetValue) {
   return null;
 }
 
+/**
+ * Finds a unique row by ID/key and throws CONFLICT if duplicates exist.
+ */
+function findRowIndexByColumnValueStrict_(sheet, colIndexZeroBased, targetValue) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  var values = sheet.getRange(2, colIndexZeroBased + 1, lastRow - 1, 1).getValues();
+  var target = String(targetValue).trim();
+  var matchedRow = null;
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] === null || values[i][0] === undefined ? '' : values[i][0]).trim() === target) {
+      if (matchedRow !== null) {
+        throw makeAppError_(
+          'CONFLICT',
+          'Duplicate identifier detected in "' + sheet.getName() + '". Resolve duplicate rows before writing.'
+        );
+      }
+      matchedRow = i + 2;
+    }
+  }
+  return matchedRow;
+}
+
 function rowArrayToObject_(sheet, rowIndexOneBased, headers) {
   var rowVals = sheet.getRange(rowIndexOneBased, 1, 1, headers.length).getValues()[0];
   var obj = {};
@@ -826,10 +941,12 @@ function withWriteLock_(fn) {
 function verifySharedKey_(providedKey) {
   var expected = String(PropertiesService.getScriptProperties().getProperty('APPS_SCRIPT_SHARED_KEY') || '');
   if (!expected || expected.length < MIN_SHARED_KEY_LENGTH) {
+    // Log internally only; do not tell external callers whether the secret is configured.
+    console.error('[POST] SERVER_MISCONFIGURED');
     return {
       ok: false,
-      code: 'SERVER_MISCONFIGURED',
-      message: 'Server authentication property is not properly configured.',
+      code: 'UNAUTHORIZED',
+      message: 'Unauthorized request.',
     };
   }
   if (typeof providedKey !== 'string' || !constantTimeEquals_(providedKey, expected)) {
@@ -905,6 +1022,9 @@ function parseJsonBody_(e) {
   if (!e || !e.postData || typeof e.postData.contents !== 'string') return null;
   var raw = e.postData.contents.trim();
   if (!raw) return null;
+  if (raw.length > MAX_POST_BODY_BYTES) {
+    throw makeAppError_('PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+  }
   try {
     var parsed = JSON.parse(raw);
     return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
@@ -935,6 +1055,21 @@ function isActiveFlag_(value) {
   return s === 'true' || s === '1' || s === 'yes' || s === 'active' || s === 'نعم';
 }
 
+/**
+ * Strict boolean parser for write operations.
+ * Rejects unrecognized values instead of silently coercing them to false.
+ */
+function parseStrictBoolean_(value, fieldName) {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
+  if (typeof value === 'string') {
+    var s = value.trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'نعم') return true;
+    if (s === 'false' || s === '0' || s === 'no' || s === 'لا') return false;
+  }
+  throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a valid boolean.');
+}
+
 function pickColumns_(row, columns) {
   var out = {};
   for (var i = 0; i < columns.length; i++) {
@@ -945,9 +1080,28 @@ function pickColumns_(row, columns) {
 }
 
 function requireNonEmptyString_(val, fieldName, maxLen) {
-  var s = String(val === null || val === undefined ? '' : val).trim();
+  if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'object') {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a non-empty string.');
+  }
+  var s = String(val).trim();
   if (!s) throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" is required.');
   if (s.length > maxLen) throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" is too long.');
+  return s;
+}
+
+/**
+ * Validates identifiers/keys (IDs, setting keys) to prevent formula injection,
+ * control characters, whitespace, and unsafe symbols while staying compatible
+ * with app-generated IDs (e.g., prod-101, cat-1, promo-bundle-skin).
+ */
+function requireSafeIdentifier_(val, fieldName, maxLen) {
+  var s = requireNonEmptyString_(val, fieldName, maxLen);
+  if (/^[=+\-@\t\r\n]/.test(s) || !SAFE_IDENTIFIER_PATTERN_.test(s)) {
+    throw makeAppError_(
+      'VALIDATION_ERROR',
+      'Field "' + fieldName + '" contains invalid characters.'
+    );
+  }
   return s;
 }
 
@@ -957,18 +1111,57 @@ function toStringOrDefault_(val, fallback, maxLen) {
   return s.slice(0, maxLen);
 }
 
-function requireNonNegativeNumber_(val, fieldName) {
+function parseStrictFiniteNumber_(val, fieldName) {
+  if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'object') {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a valid number.');
+  }
+  if (typeof val === 'string' && val.trim() === '') {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a valid number.');
+  }
   var num = Number(val);
-  if (!isFinite(num) || num < 0) {
+  if (!isFinite(num)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a valid finite number.');
+  }
+  return num;
+}
+
+function requireNonNegativeNumber_(val, fieldName) {
+  var num = parseStrictFiniteNumber_(val, fieldName);
+  if (num < 0) {
     throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a non-negative number.');
   }
   return Number(num.toFixed(4));
 }
 
 function requireNonNegativeInteger_(val, fieldName) {
-  var num = Number(val);
-  if (!isFinite(num) || Math.floor(num) !== num || num < 0) {
+  var num = parseStrictFiniteNumber_(val, fieldName);
+  if (Math.floor(num) !== num || num < 0) {
     throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a non-negative integer.');
+  }
+  return num;
+}
+
+function requireNonZeroInteger_(val, fieldName, maxAbs) {
+  var num = parseStrictFiniteNumber_(val, fieldName);
+  if (Math.floor(num) !== num || num === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a non-zero integer.');
+  }
+  if (maxAbs && Math.abs(num) > maxAbs) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" exceeds safe adjustment limit.');
+  }
+  return num;
+}
+
+function parseExistingStockOrThrow_(rawVal) {
+  if (rawVal === null || rawVal === undefined || typeof rawVal === 'boolean' || typeof rawVal === 'object') {
+    throw makeAppError_('DATA_CORRUPTION', 'Existing stock value is missing or invalid.');
+  }
+  if (typeof rawVal === 'string' && rawVal.trim() === '') {
+    throw makeAppError_('DATA_CORRUPTION', 'Existing stock value is empty.');
+  }
+  var num = Number(rawVal);
+  if (!isFinite(num) || Math.floor(num) !== num || num < 0) {
+    throw makeAppError_('DATA_CORRUPTION', 'Existing stock value is corrupted and must be repaired in the sheet.');
   }
   return num;
 }
@@ -992,13 +1185,21 @@ function sanitizeGender_(val) {
 }
 
 function sanitizeUrlOrEmpty_(val) {
-  var s = String(val === null || val === undefined ? '' : val).trim();
+  if (val === null || val === undefined) return '';
+  if (typeof val !== 'string') {
+    throw makeAppError_('VALIDATION_ERROR', 'imageUrl must be a string.');
+  }
+  var s = val.trim();
   if (!s) return '';
   if (s.length > 2000) throw makeAppError_('VALIDATION_ERROR', 'imageUrl is too long.');
-  if (s.indexOf('https://') === 0 || s.indexOf('http://') === 0 || s.indexOf('/') === 0) {
+  // Explicitly reject protocol-relative URLs (//host/...).
+  if (s.indexOf('//') === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'Protocol-relative image URLs are not allowed.');
+  }
+  if (s.indexOf('https://') === 0 || (s.charAt(0) === '/' && s.charAt(1) !== '/')) {
     return s;
   }
-  throw makeAppError_('VALIDATION_ERROR', 'imageUrl must be an http(s) URL or root-relative path.');
+  throw makeAppError_('VALIDATION_ERROR', 'imageUrl must be an HTTPS URL or single-slash local path.');
 }
 
 /**
