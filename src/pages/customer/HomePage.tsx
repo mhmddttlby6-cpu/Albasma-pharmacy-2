@@ -26,7 +26,7 @@ import {buildWhatsAppLink, formatCurrency} from '../../utils/format';
 import {getActivePromotions, resolveProductPrice} from '../../utils/promotionsEngine';
 import {ProductCard} from '../../components/ProductCard';
 import {PromoCarousel} from '../../components/PromoCarousel';
-import {CategoryIcon, LogoMark, ProductImage, SkeletonCard} from '../../components/Shared';
+import {CategoryImage, LogoMark, ProductImage, SkeletonCard} from '../../components/Shared';
 
 const MATCH_REASON_LABELS = {
   name: 'اسم المنتج',
@@ -294,12 +294,15 @@ export function HomePage() {
                     onClick={() => navigateCustomer('shop', {filter: {categoryId: cat.id}})}
                     className="theme-transition btn-press hover-icon-wiggle group text-start bg-white rounded-2xl border border-[var(--theme-border-tint)] hover:border-[var(--theme-primary)]/40 p-4 hover:-translate-y-0.5 hover:shadow-sm flex flex-col gap-2.5"
                   >
-                    <div
-                      className="theme-transition w-11 h-11 rounded-xl flex items-center justify-center"
+                    <CategoryImage
+                      src={cat.image}
+                      alt={isRtl ? cat.nameAr : cat.nameEn}
+                      iconName={cat.iconName}
+                      accentTone={cat.accentTone}
                       style={iconStyle}
-                    >
-                      <CategoryIcon name={cat.iconName} className="w-5 h-5 wiggle-target" />
-                    </div>
+                      className="theme-transition w-11 h-11 rounded-xl shrink-0"
+                      iconClassName="w-5 h-5 wiggle-target"
+                    />
                     <div>
                       <h3 className="text-[15px] font-bold text-[#1E3140] group-hover:text-[var(--theme-primary)] transition-colors">
                         {isRtl ? cat.nameAr : cat.nameEn}

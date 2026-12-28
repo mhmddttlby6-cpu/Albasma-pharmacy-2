@@ -16,7 +16,7 @@ import {IMAGE_PRESETS} from '../../data/seedData';
 import {Category, Subcategory, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {LOCAL_ONLY_CATEGORY_FIELDS} from '../../services/adminApi';
-import {CategoryIcon, ConfirmModal} from '../../components/Shared';
+import {CategoryIcon, CategoryImage, ConfirmModal} from '../../components/Shared';
 
 const ICON_OPTIONS = [
   'Pill',
@@ -68,7 +68,7 @@ export function AdminCategories() {
       descriptionEn: '',
       subcategories: [],
       iconName: 'Package',
-      image: IMAGE_PRESETS[0].url,
+      image: '',
       accentTone: 'blue',
       targetAudience: 'shared',
       order: sortedCategories.length + 1,
@@ -175,6 +175,7 @@ export function AdminCategories() {
       slug: editing.slug.trim() || editing.id,
       descriptionAr: editing.descriptionAr.trim(),
       descriptionEn: editing.descriptionEn.trim(),
+      image: (editing.image || '').trim(),
     });
     setSaving(false);
     if (ok) setEditing(null);
@@ -215,13 +216,14 @@ export function AdminCategories() {
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#EDF5F9] shrink-0 flex items-center justify-center border border-[#DCE7EE]">
-                    {cat.image ? (
-                      <img src={cat.image} alt={cat.nameAr} className="w-full h-full object-cover" />
-                    ) : (
-                      <CategoryIcon name={cat.iconName} className="w-5 h-5 text-[#1D6F8A]" />
-                    )}
-                  </div>
+                  <CategoryImage
+                    src={cat.image}
+                    alt={isRtl ? cat.nameAr : cat.nameEn}
+                    iconName={cat.iconName}
+                    accentTone={cat.accentTone}
+                    className="w-12 h-12 rounded-xl shrink-0 border border-[#DCE7EE]"
+                    iconClassName="w-5 h-5"
+                  />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
@@ -444,24 +446,58 @@ export function AdminCategories() {
                 </div>
               </div>
 
-              {/* Image picker / upload */}
+              {/* Image picker / upload (optional) */}
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-semibold text-[#354B5C]">صورة القسم</label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>رفع صورة محلية</span>
-                    <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                  <label className="text-xs font-semibold text-[#354B5C]">
+                    {isRtl ? 'صورة القسم (اختياري)' : 'Category Image (Optional)'}
                   </label>
+                  <div className="flex items-center gap-3">
+                    {editing.image && (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({...editing, image: ''})}
+                        className="text-xs font-medium text-[#9E424F] hover:underline"
+                      >
+                        {isRtl ? 'إزالة الصورة' : 'Remove image'}
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{isRtl ? 'رفع صورة محلية' : 'Upload local image'}</span>
+                      <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                    </label>
+                  </div>
                 </div>
-                <input
-                  type="url"
-                  dir="ltr"
-                  value={editing.image && !editing.image.startsWith('data:') ? editing.image : ''}
-                  onChange={(e) => setEditing({...editing, image: e.target.value})}
-                  placeholder="https://example.com/category.jpg (للمزامنة مع Google Sheets)"
-                  className="w-full mb-2 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
-                />
+                <div className="flex items-center gap-3 mb-2">
+                  <CategoryImage
+                    src={editing.image}
+                    alt={editing.nameAr || (isRtl ? 'معاينة القسم' : 'Category preview')}
+                    iconName={editing.iconName}
+                    accentTone={editing.accentTone}
+                    className="w-12 h-12 rounded-xl shrink-0 border border-[#DCE7EE]"
+                    iconClassName="w-5 h-5"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <input
+                      type="url"
+                      dir="ltr"
+                      value={editing.image && !editing.image.startsWith('data:') ? editing.image : ''}
+                      onChange={(e) => setEditing({...editing, image: e.target.value})}
+                      placeholder={
+                        isRtl
+                          ? 'https://example.com/category.jpg (اختياري)'
+                          : 'https://example.com/category.jpg (optional)'
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+                    />
+                    <p className="text-[11px] text-[#6C808F] mt-1">
+                      {isRtl
+                        ? 'عند ترك حقل الصورة فارغاً، تُعرض أيقونة القسم الافتراضية تلقائياً.'
+                        : 'If left empty, the category icon placeholder is shown automatically.'}
+                    </p>
+                  </div>
+                </div>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {IMAGE_PRESETS.map((preset) => (
                     <button

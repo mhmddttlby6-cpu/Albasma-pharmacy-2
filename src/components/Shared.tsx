@@ -141,6 +141,61 @@ export function ProductImage({
   );
 }
 
+export function CategoryImage({
+  src,
+  alt,
+  iconName = 'Package',
+  accentTone = 'blue',
+  className = 'w-11 h-11 rounded-xl',
+  iconClassName = 'w-5 h-5',
+  style,
+}: {
+  src?: string;
+  alt: string;
+  iconName?: string;
+  accentTone?: 'blue' | 'mint';
+  className?: string;
+  iconClassName?: string;
+  style?: React.CSSProperties;
+}) {
+  const trimmed = (src || '').trim();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [trimmed]);
+
+  const fallbackColors =
+    accentTone === 'mint'
+      ? 'bg-gradient-to-br from-[#E6F4EF] to-[#D6ECE3] text-[#267E66]'
+      : 'bg-gradient-to-br from-[#EDF5F9] to-[#E0EEF5] text-[#1D6F8A]';
+
+  if (!trimmed || failed) {
+    return (
+      <div
+        className={`flex items-center justify-center overflow-hidden ${fallbackColors} ${className}`}
+        style={style}
+        aria-hidden="true"
+      >
+        <CategoryIcon name={iconName} className={iconClassName} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={`overflow-hidden bg-[#EDF5F9] ${className}`}>
+      <img
+        src={trimmed}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover"
+        loading="lazy"
+      />
+    </div>
+  );
+}
+
 /** Smooth flying thumbnail overlay when adding a product to cart */
 export function FlyingCartOverlay({item}: {item: FlyingItemState | null}) {
   const [moved, setMoved] = useState(false);
