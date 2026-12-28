@@ -8,8 +8,11 @@ import {defineConfig} from 'vite';
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(() => {
+  // Keep './' as the default so the existing GitHub Pages workflow stays unchanged.
+  // Cloudflare Workers builds pass CF_WORKER_BUILD=1 so nested History API SPA routes resolve '/assets/...'.
+  const base = process.env.CF_WORKER_BUILD === '1' ? '/' : './';
   return {
-    base: './',
+    base,
     plugins: [
       react(),
       tailwindcss(),
