@@ -5,6 +5,7 @@ import {LoyaltyTierId, Promotion, PromotionType, TargetAudience} from '../../typ
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {isPromotionCurrentlyActive, PROMOTION_TYPE_LABELS} from '../../utils/promotionsEngine';
 import {ConfirmModal} from '../../components/Shared';
+import {SyncedOffersPanel} from '../../components/SyncedOffersPanel';
 
 const ALL_PROMO_TYPES = Object.keys(PROMOTION_TYPE_LABELS) as PromotionType[];
 
@@ -178,8 +179,15 @@ export function AdminPromotions() {
         </button>
       </div>
 
-      {/* Type filter */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+      {/* Synced Google Sheets Offers (OFFER_PUBLIC_COLUMNS, soft delete) */}
+      <SyncedOffersPanel />
+
+      {/* Local 12-type promotions filter */}
+      <div className="pt-2">
+        <h2 className="text-sm font-bold text-[#1E3140] mb-3">
+          {isRtl ? 'محرك العروض المحلية المتقدمة (12 نوعاً — يعمل محلياً)' : 'Advanced Local Promotions Engine (12 types)'}
+        </h2>
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         <button
           type="button"
           onClick={() => setFilterType('all')}
@@ -205,6 +213,7 @@ export function AdminPromotions() {
             {isRtl ? PROMOTION_TYPE_LABELS[t].ar : PROMOTION_TYPE_LABELS[t].en}
           </button>
         ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -50,11 +50,11 @@ export function AdminInventory() {
     setReason(type === 'in' ? 'توريد دفعة جديدة' : 'صرف أو تسوية جردية');
   };
 
-  const handleAdjustSubmit = (e: React.FormEvent) => {
+  const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalProduct) return;
     const numQty = Math.max(1, Math.floor(Number(qty) || 0));
-    adjustStock({
+    const ok = await adjustStock({
       productId: modalProduct.id,
       type: moveType,
       quantity: numQty,
@@ -62,7 +62,9 @@ export function AdminInventory() {
       reason,
       expirationDate: expDate,
     });
-    setModalProduct(null);
+    if (ok) {
+      setModalProduct(null);
+    }
   };
 
   return (

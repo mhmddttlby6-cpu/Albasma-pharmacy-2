@@ -9,6 +9,8 @@ export function AdminSettings() {
   const {
     locale,
     settings,
+    remoteSync,
+    adminAuth,
     updateSettings,
     restoreSampleData,
     pushCustomerNotification,
@@ -17,11 +19,16 @@ export function AdminSettings() {
   const isRtl = locale === 'ar';
 
   const [form, setForm] = useState<PharmacySettings>({...settings});
+  const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [ntfTitle, setNtfTitle] = useState('');
   const [ntfMessage, setNtfMessage] = useState('');
   const [ntfTone, setNtfTone] = useState<CustomerNotification['tone']>('offer');
+
+  React.useEffect(() => {
+    setForm({...settings});
+  }, [settings]);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -53,15 +60,17 @@ export function AdminSettings() {
     reader.readAsDataURL(file);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateSettings({
+    setSaving(true);
+    await updateSettings({
       ...form,
       deliveryFee: Math.max(0, Number(form.deliveryFee) || 0),
       freeDeliveryThreshold: Math.max(0, Number(form.freeDeliveryThreshold) || 0),
       minOrderDiscountThreshold: Math.max(0, Number(form.minOrderDiscountThreshold) || 0),
       minOrderDiscountPercent: Math.max(0, Math.min(100, Number(form.minOrderDiscountPercent) || 0)),
     });
+    setSaving(false);
   };
 
   const handleBroadcast = (e: React.FormEvent) => {
@@ -87,7 +96,11 @@ export function AdminSettings() {
           {isRtl ? 'إعدادات الصيدلية والشعار' : 'Settings, Logo & Notifications'}
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
-          {isRtl
+          {adminAuth.status === 'authenticated'
+            ? isRtl
+              ? 'الإعدادات الأساسية تُحفظ مركزياً في Google Sheets عبر Cloudflare Worker. حقول (phone, whatsapp, address) تبقى للإدارة فقط ولا تُعرض في API العام.'
+              : 'Core settings sync centrally to Google Sheets. phone, whatsapp, and address remain admin-only.'
+            : isRtl
             ? 'جميع التغييرات تُطبق مباشرة على متجر العملاء وتُحفظ محلياً في المتصفح.'
             : 'All changes immediately update the customer storefront and persist locally.'}
         </p>
@@ -123,6 +136,16 @@ export function AdminSettings() {
                   <span>{isRtl ? 'العودة للشعار الافتراضي' : 'Reset Default'}</span>
                 </button>
               )}
+            </div>
+            <div className="pt-2">
+              <input
+                type="url"
+                dir="ltr"
+                value={form.logoUrl && !form.logoUrl.startsWith('data:') ? form.logoUrl : ''}
+                onChange={(e) => setForm((prev) => ({...prev, logoUrl: e.target.value}))}
+                placeholder="https://example.com/logo.png (للمزامنة مع Google Sheets)"
+                className="w-full px-3 py-2 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+              />
             </div>
           </div>
         </div>
@@ -333,10 +356,19 @@ export function AdminSettings() {
         <div className="pt-2 flex justify-end">
           <button
             type="submit"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold btn-press"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-semibold btn-press"
           >
             <Save className="w-4 h-4" />
-            <span>{isRtl ? 'حفظ الإعدادات' : 'Save Settings'}</span>
+            <span>
+              {saving
+                ? isRtl
+                  ? 'جاري الحفظ...'
+                  : 'Saving...'
+                : isRtl
+                ? 'حفظ الإعدادات'
+                : 'Save Settings'}
+            </span>
           </button>
         </div>
       </form>
@@ -396,7 +428,7 @@ export function AdminSettings() {
         </div>
       </form>
 
-      {/* Future Google Sheets Integration Blueprint (Explicitly NOT connected) */}
+      {/* Live Google Sheets Connection Status */}
       <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 space-y-3">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[#E6F4EF] text-[#267E66] flex items-center justify-center shrink-0">
@@ -404,12 +436,18 @@ export function AdminSettings() {
           </div>
           <div>
             <h2 className="text-base font-semibold text-[#1E3140]">
-              {isRtl ? 'جاهزية الربط المستقبلي مع Google Sheets' : 'Future Google Sheets Integration'}
+              {isRtl ? 'حالة الربط مع Google Sheets' : 'Google Sheets Connection Status'}
             </h2>
             <p className="text-xs text-[#6C808F]">
               {isRtl ? 'حالة الاتصال:' : 'Connection status:'}{' '}
-              <strong className="text-[#A66316]">
-                {isRtl ? 'غير متصل حالياً (يعمل على localStorage فقط)' : 'Not connected (localStorage only)'}
+              <strong className={remoteSync.mode === 'remote' ? 'text-[#267E66]' : 'text-[#A66316]'}>
+                {remoteSync.mode === 'remote'
+                  ? isRtl
+                    ? 'متصل عبر Cloudflare Worker'
+                    : 'Connected via Cloudflare Worker'
+                  : isRtl
+                  ? 'وضع محلي (localStorage فقط)'
+                  : 'Local mode (localStorage only)'}
               </strong>
             </p>
           </div>
@@ -423,15 +461,15 @@ export function AdminSettings() {
             </span>
           </p>
           <p>
-            {isRtl ? 'الصفحات المطلوبة:' : 'Expected Sheets:'}{' '}
+            {isRtl ? 'الأوراق النشطة:' : 'Synced Sheets:'}{' '}
             <span className="font-mono font-semibold text-[#1E3140]">
-              {FUTURE_GOOGLE_SHEETS_CONFIG.sheets.join(', ')}
+              Products (12 cols), Categories (5 cols), Offers ({remoteSync.offersSheetExists ? 'active' : 'created on first write'}), Settings
             </span>
           </p>
           <p className="leading-relaxed">
             {isRtl
-              ? 'تم فصل طبقة الوصول للبيانات في (src/services/dataRepository.ts) لتسهيل ربط التطبيق لاحقاً بـ Google Apps Script مجاناً دون إعادة بناء الواجهة.'
-              : 'Data access is abstracted inside src/services/dataRepository.ts so a free Google Apps Script backend can be attached later without rebuilding UI components.'}
+              ? 'تبقى حقول (phone, whatsapp, address) مستبعدة من نقطة القراءة العامة (/api/settings) وتُدار فقط عبر جلسة المشرف المحمية.'
+              : 'phone, whatsapp, and address remain excluded from public /api/settings and are accessible only via authenticated admin routes.'}
           </p>
         </div>
       </div>

@@ -1,9 +1,32 @@
+import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  clearFailedLogins,
+  constantTimeSecretEquals,
+  createSessionToken,
+  getAuthConfigStatus,
+  isLoginRateLimited,
+  recordFailedLogin,
+  requireAdminSession,
+  verifyCsrfRequest,
+} from './auth';
 import type {
   AppsScriptPostOperation,
   AppsScriptResponseBody,
   Env,
   PublicAppsScriptSection,
 } from './types';
+import {
+  asRecord,
+  requireSafeId,
+  requireStrictBoolean,
+  ValidationError,
+  validateCategoryPayload,
+  validateOfferPayload,
+  validateProductPayload,
+  validateSettingEntry,
+  validateStockAdjustment,
+} from './validation';
 
 const ALLOWED_APPS_SCRIPT_HOSTS = new Set<string>([
   'script.google.com',
@@ -317,6 +340,403 @@ function mapAppsScriptErrorStatus(code: string): number {
   }
 }
 
+const MAX_ADMIN_REQUEST_BYTES = 102400; // 100 KB
+
+const SAFE_PASSTHROUGH_ERROR_CODES = new Set<string>([
+  'VALIDATION_ERROR',
+  'CONFLICT',
+  'NOT_FOUND',
+  'INSUFFICIENT_STOCK',
+  'INVALID_REQUEST',
+  'INVALID_JSON',
+  'LOCK_TIMEOUT',
+  'NOT_IMPLEMENTED',
+]);
+
+async function parseRequestJsonBody(request: Request): Promise<unknown> {
+  const declaredLen = request.headers.get('Content-Length');
+  if (declaredLen !== null) {
+    const parsedLen = Number(declaredLen);
+    if (Number.isFinite(parsedLen) && parsedLen > MAX_ADMIN_REQUEST_BYTES) {
+      throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+    }
+  }
+  const raw = await request.text();
+  if (!raw.trim()) {
+    throw new ValidationError('body', 'Request body is required.');
+  }
+  if (new TextEncoder().encode(raw).byteLength > MAX_ADMIN_REQUEST_BYTES) {
+    throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds maximum allowed size (100 KB).');
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new ValidationError('body', 'Request body must be valid JSON.');
+  }
+}
+
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new ValidationError('id', 'Invalid identifier encoding.');
+  }
+}
+
+function mapAdminUpstreamResponse(upstream: AppsScriptResponseBody): Response {
+  if (upstream.ok) {
+    return jsonResponse(upstream, 200, 'no-store');
+  }
+  const errCode = upstream.error?.code || 'UPSTREAM_ERROR';
+  const status = mapAppsScriptErrorStatus(errCode);
+  const message = SAFE_PASSTHROUGH_ERROR_CODES.has(errCode) && upstream.error?.message
+    ? upstream.error.message
+    : 'Unable to complete the requested operation.';
+  return errorResponse(status, errCode, message);
+}
+
+async function handleAdminApiRequest(
+  request: Request,
+  env: Env,
+  pathname: string,
+  url: URL,
+): Promise<Response> {
+  const method = request.method;
+  const isStateChanging = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+
+  // 1. Session status check (never exposes secret values)
+  if (pathname === '/api/admin/session') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const config = getAuthConfigStatus(env);
+    if (!config.configured) {
+      return jsonResponse({
+        ok: true,
+        authenticated: false,
+        configured: false,
+      });
+    }
+    const session = await requireAdminSession(request, env);
+    if (!session) {
+      return jsonResponse({
+        ok: true,
+        authenticated: false,
+        configured: true,
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      authenticated: true,
+      configured: true,
+      expiresAt: session.exp,
+    });
+  }
+
+  // 2. Login endpoint
+  if (pathname === '/api/admin/login') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (!verifyCsrfRequest(request, url)) {
+      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+    }
+    const config = getAuthConfigStatus(env);
+    if (!config.configured || !env.ADMIN_SECRET || !env.SESSION_SECRET) {
+      console.error('[admin] Missing secrets:', config.missingSecrets.join(', '));
+      return errorResponse(
+        503,
+        'ADMIN_NOT_CONFIGURED',
+        'Admin authentication secrets (ADMIN_SECRET, SESSION_SECRET) are not configured on the Worker.',
+      );
+    }
+    if (isLoginRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many login attempts. Please wait a few minutes and try again.');
+    }
+
+    const body = asRecord(await parseRequestJsonBody(request));
+    const passcode = typeof body.passcode === 'string' ? body.passcode : '';
+    if (!passcode || passcode.length > 512) {
+      recordFailedLogin(request);
+      return errorResponse(401, 'INVALID_CREDENTIALS', 'Invalid admin passcode.');
+    }
+
+    const valid = await constantTimeSecretEquals(passcode, env.ADMIN_SECRET);
+    if (!valid) {
+      recordFailedLogin(request);
+      return errorResponse(401, 'INVALID_CREDENTIALS', 'Invalid admin passcode.');
+    }
+
+    clearFailedLogins(request);
+    const { token, exp } = await createSessionToken(env.SESSION_SECRET);
+    return jsonResponse(
+      { ok: true, authenticated: true, expiresAt: exp },
+      200,
+      'no-store',
+      { 'Set-Cookie': buildSessionCookieHeader(token, url) },
+    );
+  }
+
+  // 3. Logout endpoint
+  if (pathname === '/api/admin/logout') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (!verifyCsrfRequest(request, url)) {
+      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+    }
+    return jsonResponse(
+      { ok: true, authenticated: false },
+      200,
+      'no-store',
+      { 'Set-Cookie': buildClearSessionCookieHeader(url) },
+    );
+  }
+
+  // 4. All remaining /api/admin/* routes require valid admin session + CSRF on writes
+  const config = getAuthConfigStatus(env);
+  if (!config.configured) {
+    return errorResponse(
+      503,
+      'ADMIN_NOT_CONFIGURED',
+      'Admin authentication secrets are not configured on the Worker.',
+    );
+  }
+  const session = await requireAdminSession(request, env);
+  if (!session) {
+    return errorResponse(401, 'UNAUTHORIZED', 'Admin authentication is required.');
+  }
+  if (isStateChanging && !verifyCsrfRequest(request, url)) {
+    return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+  }
+
+  // 5. Authenticated backend connectivity check
+  if (pathname === '/api/admin/health') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const upstream = await callAppsScriptPost(env, { section: 'system', op: 'ping' });
+    return mapAdminUpstreamResponse(upstream);
+  }
+
+  // 6. Products CRUD (12-column schema, soft-delete via active = false)
+  if (pathname === '/api/admin/products') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'products', op: 'list' }));
+    }
+    if (method === 'POST') {
+      const payload = validateProductPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'products', op: 'upsert', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  const productActiveMatch = pathname.match(/^\/api\/admin\/products\/([^/]+)\/active$/);
+  if (productActiveMatch) {
+    if (method !== 'PATCH' && method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(productActiveMatch[1]), 'id');
+    const body = asRecord(await parseRequestJsonBody(request));
+    const active = requireStrictBoolean(body.active, 'active');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'products', op: 'setActive', payload: { id, active } }),
+    );
+  }
+
+  const productArchiveMatch = pathname.match(/^\/api\/admin\/products\/([^/]+)\/archive$/);
+  if (productArchiveMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(productArchiveMatch[1]), 'id');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'products', op: 'archive', payload: { id } }),
+    );
+  }
+
+  const productItemMatch = pathname.match(/^\/api\/admin\/products\/([^/]+)$/);
+  if (productItemMatch) {
+    const id = requireSafeId(safeDecodeSegment(productItemMatch[1]), 'id');
+    if (method === 'PUT' || method === 'PATCH') {
+      const payload = validateProductPayload(await parseRequestJsonBody(request), id);
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'products', op: 'upsert', payload }));
+    }
+    if (method === 'DELETE') {
+      // Soft-delete only (active = false); never permanently delete rows.
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, { section: 'products', op: 'archive', payload: { id } }),
+      );
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  // 7. Categories CRUD (5-column schema, soft-delete guarded by active product check)
+  if (pathname === '/api/admin/categories') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'categories', op: 'list' }));
+    }
+    if (method === 'POST') {
+      const payload = validateCategoryPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'categories', op: 'upsert', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  const categoryActiveMatch = pathname.match(/^\/api\/admin\/categories\/([^/]+)\/active$/);
+  if (categoryActiveMatch) {
+    if (method !== 'PATCH' && method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(categoryActiveMatch[1]), 'id');
+    const body = asRecord(await parseRequestJsonBody(request));
+    const active = requireStrictBoolean(body.active, 'active');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'categories', op: 'setActive', payload: { id, active } }),
+    );
+  }
+
+  const categoryArchiveMatch = pathname.match(/^\/api\/admin\/categories\/([^/]+)\/archive$/);
+  if (categoryArchiveMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(categoryArchiveMatch[1]), 'id');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'categories', op: 'archive', payload: { id } }),
+    );
+  }
+
+  const categoryItemMatch = pathname.match(/^\/api\/admin\/categories\/([^/]+)$/);
+  if (categoryItemMatch) {
+    const id = requireSafeId(safeDecodeSegment(categoryItemMatch[1]), 'id');
+    if (method === 'PUT' || method === 'PATCH') {
+      const payload = validateCategoryPayload(await parseRequestJsonBody(request), id);
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'categories', op: 'upsert', payload }));
+    }
+    if (method === 'DELETE') {
+      // Soft-delete only; Apps Script rejects with CONFLICT if active products reference this category.
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, { section: 'categories', op: 'archive', payload: { id } }),
+      );
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  // 8. Offers CRUD (creates Offers sheet on first authenticated write, soft-delete only)
+  if (pathname === '/api/admin/offers') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'offers', op: 'list' }));
+    }
+    if (method === 'POST') {
+      const payload = validateOfferPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'offers', op: 'upsert', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  const offerActiveMatch = pathname.match(/^\/api\/admin\/offers\/([^/]+)\/active$/);
+  if (offerActiveMatch) {
+    if (method !== 'PATCH' && method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(offerActiveMatch[1]), 'id');
+    const body = asRecord(await parseRequestJsonBody(request));
+    const active = requireStrictBoolean(body.active, 'active');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'offers', op: 'setActive', payload: { id, active } }),
+    );
+  }
+
+  const offerArchiveMatch = pathname.match(/^\/api\/admin\/offers\/([^/]+)\/archive$/);
+  if (offerArchiveMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const id = requireSafeId(safeDecodeSegment(offerArchiveMatch[1]), 'id');
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'offers', op: 'archive', payload: { id } }),
+    );
+  }
+
+  const offerItemMatch = pathname.match(/^\/api\/admin\/offers\/([^/]+)$/);
+  if (offerItemMatch) {
+    const id = requireSafeId(safeDecodeSegment(offerItemMatch[1]), 'id');
+    if (method === 'PUT' || method === 'PATCH') {
+      const payload = validateOfferPayload(await parseRequestJsonBody(request), id);
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'offers', op: 'upsert', payload }));
+    }
+    if (method === 'DELETE') {
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, { section: 'offers', op: 'archive', payload: { id } }),
+      );
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  // 9. Settings (admin-only full read including phone/whatsapp/address; public GET remains restricted)
+  if (pathname === '/api/admin/settings') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'settings', op: 'list' }));
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = asRecord(await parseRequestJsonBody(request));
+      const source =
+        body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)
+          ? (body.settings as Record<string, unknown>)
+          : body;
+      const entries = Object.entries(source).filter(([, v]) => v !== undefined);
+      if (entries.length === 0) {
+        throw new ValidationError('settings', 'No setting entries provided.');
+      }
+      if (entries.length > 40) {
+        throw new ValidationError('settings', 'Too many setting entries in one request.');
+      }
+      const validatedEntries = entries.map(([k, v]) => validateSettingEntry(k, v));
+      const results: Array<{ key: string; updated: boolean }> = [];
+      for (const entry of validatedEntries) {
+        const res = await callAppsScriptPost(env, {
+          section: 'settings',
+          op: 'set',
+          payload: entry,
+        });
+        if (!res.ok) {
+          return mapAdminUpstreamResponse(res);
+        }
+        results.push({ key: entry.key, updated: true });
+      }
+      return jsonResponse({ ok: true, section: 'settings', count: results.length, data: results }, 200, 'no-store');
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  const settingKeyMatch = pathname.match(/^\/api\/admin\/settings\/([^/]+)$/);
+  if (settingKeyMatch) {
+    if (method !== 'PUT' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const key = safeDecodeSegment(settingKeyMatch[1]);
+    const body = asRecord(await parseRequestJsonBody(request));
+    const entry = validateSettingEntry(key, body.value);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'settings', op: 'set', payload: entry }),
+    );
+  }
+
+  // 10. Atomic inventory adjustment
+  if (pathname === '/api/admin/inventory/adjust') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const payload = validateStockAdjustment(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, { section: 'inventory', op: 'adjustStock', payload }),
+    );
+  }
+
+  return errorResponse(404, 'NOT_FOUND', 'Admin API endpoint not found.');
+}
+
 async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -337,7 +757,24 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     );
   }
 
-  // 2. Public read-only storefront proxy routes backed by apps-script/Code.gs doGet(e)
+  // 2. Protected admin API routes
+  if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+    try {
+      return await handleAdminApiRequest(request, env, pathname, url);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        console.error('[worker-admin]', err.code);
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      console.error('[worker-admin]', 'INTERNAL_ERROR');
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unexpected error occurred.');
+    }
+  }
+
+  // 3. Public read-only storefront proxy routes backed by apps-script/Code.gs doGet(e)
   if (Object.prototype.hasOwnProperty.call(PUBLIC_GET_ROUTES, pathname)) {
     if (request.method !== 'GET') {
       return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
@@ -356,7 +793,7 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       }
 
       // Only public, non-authenticated storefront responses may be cached briefly.
-      return jsonResponse(upstream, 200, 'public, max-age=60, s-maxage=120');
+      return jsonResponse(upstream, 200, 'public, max-age=30, s-maxage=60');
     } catch (err) {
       if (err instanceof WorkerProxyError) {
         console.error('[worker]', err.code);

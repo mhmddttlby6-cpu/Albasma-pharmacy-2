@@ -8,11 +8,13 @@ import {
   FolderTree,
   LayoutDashboard,
   LayoutTemplate,
+  LogOut,
   Menu,
   MessageSquareText,
   Package,
   Palette,
   Percent,
+  RefreshCw,
   Settings,
   Sparkles,
   X,
@@ -38,8 +40,19 @@ const NAV_ITEMS: {id: AdminSection; labelAr: string; labelEn: string; icon: type
 ];
 
 export function AdminLayout({children}: {children: React.ReactNode}) {
-  const {locale, adminSection, navigateAdmin, navigateCustomer, settings, orders, requests, inquiries} =
-    usePharmacy();
+  const {
+    locale,
+    adminSection,
+    navigateAdmin,
+    navigateCustomer,
+    settings,
+    orders,
+    requests,
+    inquiries,
+    remoteSync,
+    refreshAdminData,
+    logoutAdmin,
+  } = usePharmacy();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const isRtl = locale === 'ar';
 
@@ -71,11 +84,27 @@ export function AdminLayout({children}: {children: React.ReactNode}) {
         </button>
       </div>
 
-      {/* Clear non-authenticated demo notice */}
-      <div className="mx-4 mt-4 p-3 rounded-xl bg-[#FDF4E6] text-[#7D4B10] text-[11px] leading-relaxed">
-        {isRtl
-          ? 'لوحة إدارة تجريبية بدون مصادقة أو اتصال بخادم حقيقي. جميع التعديلات تُحفظ محلياً في المتصفح فقط.'
-          : 'Demo admin console without real authentication. Changes save locally in localStorage only.'}
+      {/* Live sync notice */}
+      <div
+        className={`mx-4 mt-4 p-3 rounded-xl text-[11px] leading-relaxed ${
+          remoteSync.error
+            ? 'bg-[#FBEFF1] text-[#9E424F]'
+            : remoteSync.mode === 'remote'
+            ? 'bg-[#E6F4EF] text-[#1E6652]'
+            : 'bg-[#FDF4E6] text-[#7D4B10]'
+        }`}
+      >
+        {remoteSync.error
+          ? isRtl
+            ? `تنبيه مزامنة: ${remoteSync.error}`
+            : `Sync warning: ${remoteSync.error}`
+          : remoteSync.mode === 'remote'
+          ? isRtl
+            ? 'متصل بقاعدة Google Sheets عبر Cloudflare Worker. المنتجات والأقسام والعروض والإعدادات تُحفظ مركزياً.'
+            : 'Connected to Google Sheets via Cloudflare Worker. Core CRUD syncs centrally.'
+          : isRtl
+          ? 'جاري انتظار مزامنة البيانات من Google Sheets.'
+          : 'Waiting to synchronize with Google Sheets.'}
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5" aria-label="قائمة لوحة الإدارة">
@@ -116,7 +145,15 @@ export function AdminLayout({children}: {children: React.ReactNode}) {
         })}
       </nav>
 
-      <div className="p-4 border-t border-[#DCE7EE] shrink-0">
+      <div className="p-4 border-t border-[#DCE7EE] space-y-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => void logoutAdmin()}
+          className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#FBEFF1] hover:bg-[#F4DDE1] text-xs font-semibold text-[#9E424F] transition-colors btn-press"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>{isRtl ? 'تسجيل الخروج' : 'Sign Out'}</span>
+        </button>
         <button
           type="button"
           onClick={() => navigateCustomer('home')}
@@ -167,13 +204,25 @@ export function AdminLayout({children}: {children: React.ReactNode}) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigateCustomer('home')}
-            className="px-3.5 py-1.5 rounded-lg bg-[#EDF5F9] hover:bg-[#DFEEF5] text-xs font-semibold text-[#1D6F8A] whitespace-nowrap shrink-0 transition-colors btn-press"
-          >
-            {isRtl ? 'عرض المتجر' : 'View Store'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void refreshAdminData()}
+              disabled={remoteSync.loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCE7EE] bg-white hover:bg-[#F7FAFC] text-xs font-semibold text-[#354B5C] disabled:opacity-50 btn-press"
+              title={isRtl ? 'تحديث من Google Sheets' : 'Refresh from Google Sheets'}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${remoteSync.loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{isRtl ? 'مزامنة' : 'Sync'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateCustomer('home')}
+              className="px-3.5 py-1.5 rounded-lg bg-[#EDF5F9] hover:bg-[#DFEEF5] text-xs font-semibold text-[#1D6F8A] whitespace-nowrap shrink-0 transition-colors btn-press"
+            >
+              {isRtl ? 'عرض المتجر' : 'View Store'}
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">{children}</main>

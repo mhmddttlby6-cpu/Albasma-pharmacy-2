@@ -2,9 +2,10 @@
  * Cloudflare Worker environment bindings and typed contracts matching
  * the verified operations implemented in apps-script/Code.gs (Phase 1).
  *
- * Secret bindings (APPS_SCRIPT_URL, APPS_SCRIPT_SHARED_KEY) must ONLY be set
- * as encrypted Cloudflare Worker secrets (or in git-ignored .dev.vars locally).
- * Never expose them in frontend code or VITE_* variables.
+ * Secret bindings (APPS_SCRIPT_URL, APPS_SCRIPT_SHARED_KEY, ADMIN_SECRET,
+ * SESSION_SECRET) must ONLY be set as encrypted Cloudflare Worker secrets
+ * (or in git-ignored .dev.vars locally). Never expose them in frontend code
+ * or VITE_* variables.
  */
 
 export interface Env {
@@ -16,6 +17,12 @@ export interface Env {
 
   /** Shared secret matching APPS_SCRIPT_SHARED_KEY in Apps Script Properties (encrypted secret) */
   APPS_SCRIPT_SHARED_KEY?: string;
+
+  /** Administrator passcode verified strictly server-side (encrypted secret, >= 12 chars) */
+  ADMIN_SECRET?: string;
+
+  /** HMAC-SHA256 signing key for admin session cookies (encrypted secret, >= 32 chars) */
+  SESSION_SECRET?: string;
 }
 
 /** Public read-only sections supported by doGet(e) in apps-script/Code.gs */
@@ -27,10 +34,15 @@ export type AppsScriptPostOperation =
   | { section: 'products'; op: 'list'; payload?: Record<string, never> }
   | { section: 'products'; op: 'upsert'; payload: Record<string, unknown> }
   | { section: 'products'; op: 'setActive'; payload: { id: string; active: boolean } }
+  | { section: 'products'; op: 'archive'; payload: { id: string } }
   | { section: 'categories'; op: 'list'; payload?: Record<string, never> }
   | { section: 'categories'; op: 'upsert'; payload: Record<string, unknown> }
   | { section: 'categories'; op: 'setActive'; payload: { id: string; active: boolean } }
+  | { section: 'categories'; op: 'archive'; payload: { id: string } }
   | { section: 'offers'; op: 'list'; payload?: Record<string, never> }
+  | { section: 'offers'; op: 'upsert'; payload: Record<string, unknown> }
+  | { section: 'offers'; op: 'setActive'; payload: { id: string; active: boolean } }
+  | { section: 'offers'; op: 'archive'; payload: { id: string } }
   | { section: 'settings'; op: 'list'; payload?: Record<string, never> }
   | { section: 'settings'; op: 'set'; payload: { key: string; value: unknown } }
   | { section: 'orders'; op: 'list'; payload?: Record<string, never> }

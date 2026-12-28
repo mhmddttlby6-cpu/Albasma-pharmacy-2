@@ -1,5 +1,36 @@
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import {DEFAULT_MEN_THEME, DEFAULT_WOMEN_THEME} from '../data/seedData';
+import {
+  adjustAdminStock,
+  archiveAdminCategory,
+  archiveAdminOffer,
+  archiveAdminProduct,
+  buildSettingsPatchForRemote,
+  fetchAdminSession,
+  fetchPublicCatalog,
+  isRemoteSafeImageUrl,
+  listAdminCategories,
+  listAdminOffers,
+  listAdminProducts,
+  listAdminSettings,
+  loginAdminRequest,
+  logoutAdminRequest,
+  mapFrontendCategoryToSheetPayload,
+  mapFrontendOfferToSheetPayload,
+  mapFrontendProductToSheetPayload,
+  mapSheetCategoryToFrontend,
+  mapSheetOfferToFrontend,
+  mapSheetProductToFrontend,
+  mergeSheetSettings,
+  setAdminCategoryActive,
+  setAdminOfferActive,
+  setAdminProductActive,
+  saveAdminSettings,
+  upsertAdminCategory,
+  upsertAdminOffer,
+  upsertAdminProduct,
+} from '../services/adminApi';
+import {ApiClientError} from '../services/apiClient';
 import {pharmacyRepository} from '../services/dataRepository';
 import {
   AdminSection,
@@ -52,6 +83,19 @@ interface CatalogFilterIntent {
   search?: string;
   onlyOffers?: boolean;
   sort?: 'featured' | 'newest' | 'price-asc' | 'price-desc' | 'name' | 'popular';
+}
+
+export interface AdminAuthState {
+  status: 'checking' | 'unauthenticated' | 'authenticated' | 'unconfigured' | 'unavailable';
+  expiresAt?: number;
+}
+
+export interface RemoteSyncState {
+  mode: 'remote' | 'local';
+  loading: boolean;
+  error: string | null;
+  lastSyncedAt: string | null;
+  offersSheetExists: boolean;
 }
 
 interface PharmacyContextValue {
@@ -148,10 +192,18 @@ interface PharmacyContextValue {
   pushCustomerNotification: (n: Omit<CustomerNotification, 'id' | 'createdAt' | 'read'>) => void;
   requestBrowserNotificationPermission: () => Promise<NotificationPermission | 'unsupported'>;
 
-  // Admin CRUD
-  saveProduct: (product: Omit<Product, 'id' | 'createdAt' | 'soldCount'> & {id?: string}) => void;
-  deleteProduct: (productId: string) => void;
-  toggleProductActive: (productId: string) => void;
+  // Admin Auth & Central Google Sheets Sync
+  adminAuth: AdminAuthState;
+  remoteSync: RemoteSyncState;
+  loginAdmin: (passcode: string) => Promise<{ok: boolean; message?: string}>;
+  logoutAdmin: () => Promise<void>;
+  refreshPublicCatalog: () => Promise<void>;
+  refreshAdminData: () => Promise<void>;
+
+  // Admin CRUD (persisted to Google Sheets via Worker when authenticated)
+  saveProduct: (product: Omit<Product, 'id' | 'createdAt' | 'soldCount'> & {id?: string}) => Promise<boolean>;
+  deleteProduct: (productId: string) => Promise<boolean>;
+  toggleProductActive: (productId: string) => Promise<boolean>;
   adjustStock: (input: {
     productId: string;
     type: 'in' | 'out';
@@ -159,9 +211,9 @@ interface PharmacyContextValue {
     batchNumber: string;
     reason: string;
     expirationDate?: string;
-  }) => void;
-  saveCategory: (category: Category) => void;
-  deleteCategory: (categoryId: string) => void;
+  }) => Promise<boolean>;
+  saveCategory: (category: Category) => Promise<boolean>;
+  deleteCategory: (categoryId: string) => Promise<boolean>;
   reorderCategories: (next: Category[]) => void;
   saveBrand: (brand: Brand) => void;
   deleteBrand: (brandId: string) => void;
@@ -172,9 +224,10 @@ interface PharmacyContextValue {
   reorderBanners: (next: PromoBanner[]) => void;
   saveHomeSections: (next: HomeSectionConfig[]) => void;
   updateLoyaltyConfig: (next: LoyaltyConfig) => void;
-  saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => void;
-  deleteOffer: (offerId: string) => void;
-  updateSettings: (next: PharmacySettings) => void;
+  saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
+  deleteOffer: (offerId: string) => Promise<boolean>;
+  toggleOfferActive: (offerId: string) => Promise<boolean>;
+  updateSettings: (next: PharmacySettings) => Promise<boolean>;
   restoreSampleData: () => void;
 
   // Toasts & Transition
@@ -318,6 +371,15 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const lastStorageWarnRef = useRef<number>(0);
 
+  const [adminAuth, setAdminAuth] = useState<AdminAuthState>({status: 'checking'});
+  const [remoteSync, setRemoteSync] = useState<RemoteSyncState>({
+    mode: 'local',
+    loading: false,
+    error: null,
+    lastSyncedAt: null,
+    offersSheetExists: false,
+  });
+
   // Persistence effects (void callbacks)
   useEffect(() => {
     pharmacyRepository.save('products', products);
@@ -442,6 +504,188 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     });
     return () => pharmacyRepository.setStorageErrorHandler(null);
   }, [notify]);
+
+  const handleAdminApiError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      if (err instanceof ApiClientError) {
+        if (err.status === 401) {
+          setAdminAuth({status: 'unauthenticated'});
+          notify('انتهت جلسة المشرف. يرجى تسجيل الدخول مجدداً.', 'warning');
+          return;
+        }
+        if (err.code === 'ADMIN_NOT_CONFIGURED') {
+          setAdminAuth({status: 'unconfigured'});
+          notify('يلزم إعداد أسرار الإدارة (ADMIN_SECRET و SESSION_SECRET) على الخادم.', 'warning');
+          return;
+        }
+        notify(err.message || fallbackMessage, 'warning');
+        return;
+      }
+      notify(fallbackMessage, 'warning');
+    },
+    [notify],
+  );
+
+  const refreshPublicCatalog = useCallback(async () => {
+    try {
+      const res = await fetchPublicCatalog();
+      if (!res.ok || !res.data) return;
+      const remoteProducts = Array.isArray(res.data.products) ? res.data.products : [];
+      const remoteCategories = Array.isArray(res.data.categories) ? res.data.categories : [];
+      const remoteOffers = Array.isArray(res.data.offers) ? res.data.offers : [];
+      const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
+
+      setProducts((prev) => {
+        const byId = new Map(prev.map((p) => [p.id, p]));
+        return remoteProducts.map((row) => mapSheetProductToFrontend(row, byId.get(String(row.id || ''))));
+      });
+      setCategories((prev) => {
+        const byId = new Map(prev.map((c) => [c.id, c]));
+        return remoteCategories.map((row, idx) =>
+          mapSheetCategoryToFrontend(row, byId.get(String(row.id || '')), idx),
+        );
+      });
+      setOffers((prev) => {
+        const byId = new Map(prev.map((o) => [o.id, o]));
+        return remoteOffers.map((row) => mapSheetOfferToFrontend(row, byId.get(String(row.id || ''))));
+      });
+      if (remoteSettings.length > 0) {
+        setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
+      }
+      setRemoteSync((prev) => ({
+        ...prev,
+        mode: 'remote',
+        error: null,
+        lastSyncedAt: new Date().toISOString(),
+      }));
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
+        // Expected on static hosting (e.g. GitHub Pages) or Vite dev without Worker
+        setRemoteSync((prev) => ({...prev, mode: 'local', error: null}));
+      }
+    }
+  }, []);
+
+  const refreshAdminData = useCallback(async () => {
+    setRemoteSync((prev) => ({...prev, loading: true, error: null}));
+    try {
+      const [prodRes, catRes, offRes, setRes] = await Promise.all([
+        listAdminProducts(),
+        listAdminCategories(),
+        listAdminOffers(),
+        listAdminSettings(),
+      ]);
+
+      const remoteProducts = Array.isArray(prodRes.data) ? prodRes.data : [];
+      const remoteCategories = Array.isArray(catRes.data) ? catRes.data : [];
+      const remoteOffers = Array.isArray(offRes.data) ? offRes.data : [];
+      const remoteSettings = Array.isArray(setRes.data) ? setRes.data : [];
+
+      setProducts((prev) => {
+        const byId = new Map(prev.map((p) => [p.id, p]));
+        return remoteProducts.map((row) => mapSheetProductToFrontend(row, byId.get(String(row.id || ''))));
+      });
+      setCategories((prev) => {
+        const byId = new Map(prev.map((c) => [c.id, c]));
+        return remoteCategories.map((row, idx) =>
+          mapSheetCategoryToFrontend(row, byId.get(String(row.id || '')), idx),
+        );
+      });
+      setOffers((prev) => {
+        const byId = new Map(prev.map((o) => [o.id, o]));
+        return remoteOffers.map((row) => mapSheetOfferToFrontend(row, byId.get(String(row.id || ''))));
+      });
+      if (remoteSettings.length > 0) {
+        setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
+      }
+
+      setRemoteSync({
+        mode: 'remote',
+        loading: false,
+        error: null,
+        lastSyncedAt: new Date().toISOString(),
+        offersSheetExists: Boolean(offRes.exists),
+      });
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError ? err.message : 'تعذّرت مزامنة البيانات من Google Sheets.';
+      setRemoteSync((prev) => ({...prev, loading: false, error: message}));
+      handleAdminApiError(err, message);
+    }
+  }, [handleAdminApiError]);
+
+  const checkAdminSession = useCallback(async () => {
+    setAdminAuth({status: 'checking'});
+    try {
+      const res = await fetchAdminSession();
+      if (!res.configured) {
+        setAdminAuth({status: 'unconfigured'});
+        return;
+      }
+      if (res.authenticated) {
+        setAdminAuth({status: 'authenticated', expiresAt: res.expiresAt});
+      } else {
+        setAdminAuth({status: 'unauthenticated'});
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
+        setAdminAuth({status: 'unavailable'});
+      } else {
+        setAdminAuth({status: 'unauthenticated'});
+      }
+    }
+  }, []);
+
+  const loginAdmin = useCallback(async (passcode: string): Promise<{ok: boolean; message?: string}> => {
+    try {
+      const res = await loginAdminRequest(passcode);
+      if (res.authenticated) {
+        setAdminAuth({status: 'authenticated', expiresAt: res.expiresAt});
+        return {ok: true};
+      }
+      return {ok: false, message: 'تعذّر تسجيل الدخول.'};
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        if (err.code === 'ADMIN_NOT_CONFIGURED') {
+          setAdminAuth({status: 'unconfigured'});
+        }
+        return {ok: false, message: err.message};
+      }
+      return {ok: false, message: 'تعذّر الاتصال بالخادم.'};
+    }
+  }, []);
+
+  const logoutAdmin = useCallback(async () => {
+    try {
+      await logoutAdminRequest();
+    } catch {
+      // Clear local session state even if network fails
+    }
+    if (remoteSync.mode === 'remote') {
+      setSettings((prev) => ({...prev, phone: '', whatsapp: '', address: ''}));
+    }
+    setAdminAuth({status: 'unauthenticated'});
+    notify('تم تسجيل الخروج من لوحة الإدارة.', 'info');
+  }, [notify, remoteSync.mode]);
+
+  // Initial public catalog sync on mount (gracefully keeps local mode on GitHub Pages)
+  useEffect(() => {
+    void refreshPublicCatalog();
+  }, [refreshPublicCatalog]);
+
+  // Verify admin session whenever entering /admin
+  useEffect(() => {
+    if (isAdmin && adminAuth.status === 'checking') {
+      void checkAdminSession();
+    }
+  }, [isAdmin, adminAuth.status, checkAdminSession]);
+
+  // Load central Google Sheets data once authenticated
+  useEffect(() => {
+    if (isAdmin && adminAuth.status === 'authenticated') {
+      void refreshAdminData();
+    }
+  }, [isAdmin, adminAuth.status, refreshAdminData]);
 
   const pushCustomerNotification = useCallback(
     (n: Omit<CustomerNotification, 'id' | 'createdAt' | 'read'>) => {
@@ -1008,16 +1252,61 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [notify],
   );
 
-  // Admin CRUD
+  // Admin CRUD (authenticated writes go straight to Google Sheets via Worker; no silent fake saves)
   const saveProduct = useCallback(
-    (payload: Omit<Product, 'id' | 'createdAt' | 'soldCount'> & {id?: string}) => {
+    async (payload: Omit<Product, 'id' | 'createdAt' | 'soldCount'> & {id?: string}): Promise<boolean> => {
+      const targetId = payload.id || `prod-${Date.now()}`;
+      if (adminAuth.status === 'authenticated') {
+        if (!isRemoteSafeImageUrl(payload.image)) {
+          notify('رابط الصورة غير مدعوم للمزامنة مع Google Sheets. استخدم رابط HTTPS أو مسار يبدأ بـ / أو صورة جاهزة.', 'warning');
+          return false;
+        }
+        try {
+          const sheetPayload = mapFrontendProductToSheetPayload({
+            id: targetId,
+            nameAr: payload.nameAr,
+            descriptionAr: payload.descriptionAr,
+            categoryId: payload.categoryId,
+            price: payload.price,
+            stock: payload.stock,
+            image: payload.image,
+            searchKeywords: payload.searchKeywords,
+            targetAudience: payload.targetAudience,
+            active: payload.active,
+          });
+          const res = await upsertAdminProduct(sheetPayload);
+          setProducts((prev) => {
+            const existing = prev.find((p) => p.id === targetId);
+            const merged = mapSheetProductToFrontend(res.data || sheetPayload, existing ? {...existing, ...payload, id: targetId} : undefined);
+            if (existing) {
+              return prev.map((p) => (p.id === targetId ? {...payload, ...merged, id: targetId, soldCount: existing.soldCount} : p));
+            }
+            const created: Product = {
+              ...payload,
+              ...merged,
+              id: targetId,
+              createdAt: merged.createdAt || new Date().toISOString().split('T')[0],
+              soldCount: 0,
+              requestCount: 0,
+            };
+            return [created, ...prev];
+          });
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify(payload.id ? 'تم حفظ تعديلات المنتج في Google Sheets.' : 'تمت إضافة المنتج إلى Google Sheets.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ المنتج في Google Sheets.');
+          return false;
+        }
+      }
+
       if (payload.id) {
         setProducts((prev) => prev.map((p) => (p.id === payload.id ? {...p, ...payload} : p)));
-        notify('تم تحديث بيانات المنتج بنجاح.', 'success');
+        notify('تم تحديث بيانات المنتج محلياً.', 'success');
       } else {
         const created: Product = {
           ...payload,
-          id: `prod-${Date.now()}`,
+          id: targetId,
           createdAt: new Date().toISOString().split('T')[0],
           soldCount: 0,
           requestCount: 0,
@@ -1025,39 +1314,110 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         setProducts((prev) => [created, ...prev]);
         notify('تمت إضافة المنتج الجديد إلى الكتالوج المحلي.', 'success');
       }
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const deleteProduct = useCallback(
-    (productId: string) => {
-      setProducts((prev) => prev.filter((p) => p.id !== productId));
+    async (productId: string): Promise<boolean> => {
+      // Soft-delete only (active = false); keeps historical row intact.
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await archiveAdminProduct(productId);
+          setProducts((prev) => prev.map((p) => (p.id === productId ? {...p, active: false} : p)));
+          setCart((prev) => prev.filter((c) => c.productId !== productId));
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تمت أرشفة المنتج (active = false) مع الاحتفاظ بالصف في Google Sheets.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت أرشفة المنتج.');
+          return false;
+        }
+      }
+      setProducts((prev) => prev.map((p) => (p.id === productId ? {...p, active: false} : p)));
       setCart((prev) => prev.filter((c) => c.productId !== productId));
-      setFavorites((prev) => prev.filter((id) => id !== productId));
-      notify('تم حذف المنتج.', 'info');
+      notify('تمت أرشفة المنتج (إخفاؤه من المتجر).', 'info');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const toggleProductActive = useCallback(
-    (productId: string) => {
-      setProducts((prev) => prev.map((p) => (p.id === productId ? {...p, active: !p.active} : p)));
+    async (productId: string): Promise<boolean> => {
+      const target = products.find((p) => p.id === productId);
+      if (!target) return false;
+      const nextActive = !target.active;
+
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await setAdminProductActive(productId, nextActive);
+          setProducts((prev) => prev.map((p) => (p.id === productId ? {...p, active: nextActive} : p)));
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify(nextActive ? 'تم تفعيل المنتج في Google Sheets.' : 'تم إخفاء المنتج في Google Sheets.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر تحديث حالة المنتج.');
+          return false;
+        }
+      }
+
+      setProducts((prev) => prev.map((p) => (p.id === productId ? {...p, active: nextActive} : p)));
       notify('تم تغيير حالة تفعيل المنتج.', 'info');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify, products],
   );
 
   const adjustStock = useCallback(
-    (input: {
+    async (input: {
       productId: string;
       type: 'in' | 'out';
       quantity: number;
       batchNumber: string;
       reason: string;
       expirationDate?: string;
-    }) => {
+    }): Promise<boolean> => {
       const target = products.find((p) => p.id === input.productId);
-      if (!target || input.quantity <= 0) return;
+      if (!target || input.quantity <= 0) return false;
+      const delta = input.type === 'in' ? Math.floor(input.quantity) : -Math.floor(input.quantity);
+
+      if (adminAuth.status === 'authenticated') {
+        try {
+          const res = await adjustAdminStock(input.productId, delta);
+          const nextStock = Number(res.data?.stock ?? target.stock + delta);
+          setProducts((prev) =>
+            prev.map((p) =>
+              p.id === input.productId
+                ? {
+                    ...p,
+                    stock: nextStock,
+                    batchNumber: input.batchNumber.trim() || p.batchNumber,
+                    expirationDate: input.expirationDate || p.expirationDate,
+                  }
+                : p,
+            ),
+          );
+          const movement: StockMovement = {
+            id: `mov-${Date.now()}`,
+            productId: target.id,
+            productNameAr: target.nameAr,
+            type: input.type,
+            quantity: Math.abs(delta),
+            batchNumber: input.batchNumber.trim() || target.batchNumber,
+            reason: input.reason.trim() || (input.type === 'in' ? 'إضافة مخزون' : 'صرف مخزون'),
+            date: new Date().toISOString().split('T')[0],
+          };
+          setMovements((prev) => [movement, ...prev]);
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تم تحديث المخزون في Google Sheets بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر تحديث المخزون في Google Sheets.');
+          return false;
+        }
+      }
+
       setProducts((prev) =>
         prev.map((p) => {
           if (p.id !== input.productId) return p;
@@ -1083,32 +1443,69 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       };
       setMovements((prev) => [movement, ...prev]);
       notify(input.type === 'in' ? 'تم تسجيل حركة إضافة مخزون.' : 'تم تسجيل حركة سحب مخزون.', 'success');
+      return true;
     },
-    [products, notify],
+    [adminAuth.status, handleAdminApiError, notify, products],
   );
 
   const saveCategory = useCallback(
-    (cat: Category) => {
+    async (cat: Category): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        if (!isRemoteSafeImageUrl(cat.image)) {
+          notify('رابط صورة القسم غير مدعوم للمزامنة. استخدم رابط HTTPS أو مسار يبدأ بـ / أو صورة جاهزة.', 'warning');
+          return false;
+        }
+        try {
+          const sheetPayload = mapFrontendCategoryToSheetPayload(cat);
+          const res = await upsertAdminCategory(sheetPayload);
+          const merged = mapSheetCategoryToFrontend(res.data || sheetPayload, cat);
+          setCategories((prev) => {
+            const exists = prev.some((c) => c.id === cat.id);
+            return exists ? prev.map((c) => (c.id === cat.id ? {...cat, ...merged} : c)) : [...prev, {...cat, ...merged}];
+          });
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تم حفظ القسم في Google Sheets بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ القسم في Google Sheets.');
+          return false;
+        }
+      }
+
       setCategories((prev) => {
         const exists = prev.some((c) => c.id === cat.id);
         return exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
       });
-      notify('تم حفظ القسم بنجاح.', 'success');
+      notify('تم حفظ القسم محلياً.', 'success');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const deleteCategory = useCallback(
-    (categoryId: string) => {
-      const hasProducts = products.some((p) => p.categoryId === categoryId);
-      if (hasProducts) {
-        notify('لا يمكن حذف قسم يحتوي على منتجات حالية. انقل المنتجات أولاً.', 'warning');
-        return;
+    async (categoryId: string): Promise<boolean> => {
+      const hasActiveProducts = products.some((p) => p.active && p.categoryId === categoryId);
+      if (hasActiveProducts) {
+        notify('لا يمكن أرشفة قسم مرتبط بمنتجات نشطة. أرشف أو انقل المنتجات أولاً.', 'warning');
+        return false;
       }
-      setCategories((prev) => prev.filter((c) => c.id !== categoryId));
-      notify('تم حذف القسم.', 'info');
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await archiveAdminCategory(categoryId);
+          setCategories((prev) => prev.map((c) => (c.id === categoryId ? {...c, active: false} : c)));
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تمت أرشفة القسم (active = false) مع الاحتفاظ بالصف في Google Sheets.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت أرشفة القسم.');
+          return false;
+        }
+      }
+      setCategories((prev) => prev.map((c) => (c.id === categoryId ? {...c, active: false} : c)));
+      notify('تمت أرشفة القسم.', 'info');
+      return true;
     },
-    [products, notify],
+    [adminAuth.status, handleAdminApiError, notify, products],
   );
 
   const reorderCategories = useCallback((next: Category[]) => {
@@ -1202,32 +1599,114 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   );
 
   const saveOffer = useCallback(
-    (offer: Omit<Offer, 'id'> & {id?: string}) => {
-      if (offer.id) {
-        setOffers((prev) => prev.map((o) => (o.id === offer.id ? {...o, ...offer, id: o.id} : o)));
-        notify('تم تحديث العرض بنجاح.', 'success');
-      } else {
-        setOffers((prev) => [{...offer, id: `off-${Date.now()}`}, ...prev]);
-        notify('تم إنشاء العرض الجديد.', 'success');
+    async (offer: Omit<Offer, 'id'> & {id?: string}): Promise<boolean> => {
+      const targetId = offer.id || `off-${Date.now()}`;
+      const fullOffer: Offer = {...offer, id: targetId};
+
+      if (adminAuth.status === 'authenticated') {
+        try {
+          const sheetPayload = mapFrontendOfferToSheetPayload(fullOffer);
+          const res = await upsertAdminOffer(sheetPayload);
+          const merged = res.data ? mapSheetOfferToFrontend(res.data, fullOffer) : fullOffer;
+          setOffers((prev) => {
+            const exists = prev.some((o) => o.id === targetId);
+            return exists ? prev.map((o) => (o.id === targetId ? merged : o)) : [merged, ...prev];
+          });
+          setRemoteSync((prev) => ({
+            ...prev,
+            offersSheetExists: true,
+            lastSyncedAt: new Date().toISOString(),
+          }));
+          notify(offer.id ? 'تم تحديث العرض في Google Sheets.' : 'تم إنشاء العرض في ورقة Offers.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ العرض في Google Sheets.');
+          return false;
+        }
       }
+
+      if (offer.id) {
+        setOffers((prev) => prev.map((o) => (o.id === offer.id ? fullOffer : o)));
+        notify('تم تحديث العرض محلياً.', 'success');
+      } else {
+        setOffers((prev) => [fullOffer, ...prev]);
+        notify('تم إنشاء العرض محلياً.', 'success');
+      }
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const toggleOfferActive = useCallback(
+    async (offerId: string): Promise<boolean> => {
+      const target = offers.find((o) => o.id === offerId);
+      if (!target) return false;
+      const nextActive = !target.active;
+
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await setAdminOfferActive(offerId, nextActive);
+          setOffers((prev) => prev.map((o) => (o.id === offerId ? {...o, active: nextActive} : o)));
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify(nextActive ? 'تم تفعيل العرض في Google Sheets.' : 'تم إخفاء العرض في Google Sheets.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر تغيير حالة العرض.');
+          return false;
+        }
+      }
+
+      setOffers((prev) => prev.map((o) => (o.id === offerId ? {...o, active: nextActive} : o)));
+      notify('تم تغيير حالة العرض.', 'info');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify, offers],
   );
 
   const deleteOffer = useCallback(
-    (offerId: string) => {
-      setOffers((prev) => prev.filter((o) => o.id !== offerId));
-      notify('تم حذف العرض.', 'info');
+    async (offerId: string): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await archiveAdminOffer(offerId);
+          setOffers((prev) => prev.map((o) => (o.id === offerId ? {...o, active: false} : o)));
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تمت أرشفة العرض (active = false) في Google Sheets.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت أرشفة العرض.');
+          return false;
+        }
+      }
+      setOffers((prev) => prev.map((o) => (o.id === offerId ? {...o, active: false} : o)));
+      notify('تمت أرشفة العرض.', 'info');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const updateSettings = useCallback(
-    (next: PharmacySettings) => {
+    async (next: PharmacySettings): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        if (!isRemoteSafeImageUrl(next.logoUrl)) {
+          notify('رابط الشعار غير مدعوم للمزامنة. استخدم رابط HTTPS أو مسار يبدأ بـ /.', 'warning');
+          return false;
+        }
+        try {
+          await saveAdminSettings(buildSettingsPatchForRemote(next));
+          setSettings(next);
+          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
+          notify('تم حفظ إعدادات الصيدلية في Google Sheets بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ الإعدادات في Google Sheets.');
+          return false;
+        }
+      }
       setSettings(next);
       notify('تم حفظ إعدادات الصيدلية محلياً.', 'success');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const restoreSampleData = useCallback(() => {
@@ -1319,6 +1798,12 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     markNotificationsRead,
     pushCustomerNotification,
     requestBrowserNotificationPermission,
+    adminAuth,
+    remoteSync,
+    loginAdmin,
+    logoutAdmin,
+    refreshPublicCatalog,
+    refreshAdminData,
     saveProduct,
     deleteProduct,
     toggleProductActive,
@@ -1337,6 +1822,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     updateLoyaltyConfig,
     saveOffer,
     deleteOffer,
+    toggleOfferActive,
     updateSettings,
     restoreSampleData,
     toasts,

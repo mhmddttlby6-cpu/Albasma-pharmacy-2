@@ -16,6 +16,7 @@ import {usePharmacy} from '../../context/PharmacyContext';
 import {IMAGE_PRESETS} from '../../data/seedData';
 import {Product, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
+import {LOCAL_ONLY_PRODUCT_FIELDS} from '../../services/adminApi';
 import {formatCurrency, getStockState} from '../../utils/format';
 import {ConfirmModal, ProductImage} from '../../components/Shared';
 
@@ -73,7 +74,9 @@ export function AdminProducts() {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [editing, setEditing] = useState<ProductFormState | null>(null);
   const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [imageUrlInput, setImageUrlInput] = useState('');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -252,7 +255,7 @@ export function AdminProducts() {
     });
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     const price = Number(editing.price);
@@ -297,7 +300,8 @@ export function AdminProducts() {
     const gallery = editing.images.filter(Boolean);
     const primaryImg = gallery[0] || editing.image || IMAGE_PRESETS[0].url;
 
-    saveProduct({
+    setSaving(true);
+    const ok = await saveProduct({
       id: editing.id,
       sku: editing.sku.trim() || `ALB-${Date.now().toString().slice(-4)}`,
       nameAr: editing.nameAr.trim(),
@@ -309,8 +313,8 @@ export function AdminProducts() {
       extraCategoryIds: editing.extraCategoryIds.filter((cid) => cid !== editing.categoryId),
       image: primaryImg,
       images: gallery.length > 0 ? gallery : [primaryImg],
-      descriptionAr: editing.descriptionAr.trim() || 'منتج تجريبي مسجل في كتالوج الصيدلية.',
-      descriptionEn: editing.descriptionEn.trim() || 'Demo catalog product.',
+      descriptionAr: editing.descriptionAr.trim() || 'منتج مسجل في كتالوج الصيدلية.',
+      descriptionEn: editing.descriptionEn.trim() || '',
       featuresAr: featuresAr.length > 0 ? featuresAr : undefined,
       attributesAr: attributesAr.length > 0 ? attributesAr : undefined,
       usageInfoAr: editing.usageInfoAr.trim() || undefined,
@@ -332,7 +336,11 @@ export function AdminProducts() {
       bestSeller: editing.bestSeller,
       recentlyAdded: editing.recentlyAdded,
     });
-    setEditing(null);
+    setSaving(false);
+    if (ok) {
+      setEditing(null);
+      setImageUrlInput('');
+    }
   };
 
   const selectedCatObj = categories.find((c) => c.id === editing?.categoryId);
@@ -345,7 +353,9 @@ export function AdminProducts() {
             {isRtl ? 'إدارة المنتجات' : 'Product Management'}
           </h1>
           <p className="text-sm text-[#6C808F] mt-1 tabular-nums">
-            {isRtl ? `${products.length} منتج في الكتالوج المحلي` : `${products.length} local catalog products`}
+            {isRtl
+              ? `${products.length} منتج · تتم مزامنة الأعمدة الأساسية الـ 12 مع Google Sheets`
+              : `${products.length} products · 12 core columns synced with Google Sheets`}
           </p>
         </div>
         <button
@@ -522,6 +532,12 @@ export function AdminProducts() {
             </div>
 
             <div className="p-6 space-y-4">
+              <div className="p-3 rounded-xl bg-[#EDF5F9] text-[#1D6F8A] text-[11px] leading-relaxed">
+                <strong>{isRtl ? 'ملاحظة المزامنة (12 عموداً فقط):' : 'Sync scope (12 columns):'}</strong>{' '}
+                {isRtl
+                  ? `الحقول المحلية فقط (لا تُزامَن في ورقة Products حالياً): ${LOCAL_ONLY_PRODUCT_FIELDS.join(' · ')}`
+                  : `Frontend-only fields not synced yet: ${LOCAL_ONLY_PRODUCT_FIELDS.join(' · ')}`}
+              </div>
               {formError && (
                 <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-medium">
                   {formError}
@@ -780,6 +796,43 @@ export function AdminProducts() {
                   </label>
                 </div>
 
+                {/* Direct HTTPS Image URL input (compatible with Google Sheets validation) */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    placeholder="https://example.com/product.jpg"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-white text-xs focus:border-[#1D6F8A] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = imageUrlInput.trim();
+                      if (!trimmed) return;
+                      if (!(trimmed.startsWith('https://') || (trimmed.startsWith('/') && !trimmed.startsWith('//')))) {
+                        notify('يجب أن يبدأ رابط الصورة بـ https:// أو / (لا يُسمح بـ data: أو //).', 'warning');
+                        return;
+                      }
+                      setEditing((prev) => {
+                        if (!prev) return null;
+                        const nextImages = [trimmed, ...prev.images.filter((u) => u !== trimmed)];
+                        return {...prev, image: nextImages[0], images: nextImages};
+                      });
+                      setImageUrlInput('');
+                    }}
+                    className="px-3 py-2 rounded-lg bg-[#1D6F8A] text-white text-xs font-semibold whitespace-nowrap hover:bg-[#175A70]"
+                  >
+                    {isRtl ? 'اعتماد الرابط كصورة رئيسية' : 'Use as Primary URL'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#6C808F]">
+                  {isRtl
+                    ? 'للمزامنة مع Google Sheets استخدم رابط HTTPS أو صورة جاهزة (رفع الملفات المحلية Base64 غير مدعوم بعد).'
+                    : 'Use an HTTPS URL or preset for Google Sheets sync (base64 file uploads are not synced yet).'}
+                </p>
+
                 {/* Ordered Gallery Manager */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {editing.images.map((imgUrl, idx) => (
@@ -1035,9 +1088,10 @@ export function AdminProducts() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold"
+                disabled={saving}
+                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-semibold"
               >
-                حفظ المنتج
+                {saving ? (isRtl ? 'جاري الحفظ...' : 'Saving...') : isRtl ? 'حفظ المنتج' : 'Save Product'}
               </button>
             </div>
           </form>
@@ -1046,13 +1100,13 @@ export function AdminProducts() {
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title="حذف المنتج؟"
-        message={`هل تريد بالتأكيد حذف «${deleteTarget?.nameAr || ''}» من الكتالوج المحلي؟`}
-        confirmLabel="حذف"
+        title="أرشفة المنتج؟"
+        message={`سيتم إخفاء «${deleteTarget?.nameAr || ''}» من المتجر (active = false) مع الاحتفاظ بالصف في Google Sheets.`}
+        confirmLabel="أرشفة"
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) deleteProduct(deleteTarget.id);
+          if (deleteTarget) void deleteProduct(deleteTarget.id);
           setDeleteTarget(null);
         }}
       />

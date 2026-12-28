@@ -39,6 +39,9 @@ const InfoPage = lazy(() =>
 );
 
 // Lazy-load the entire Admin console so customers never download admin code initially
+const AdminAuthGate = lazy(() =>
+  import('./components/AdminAuthGate').then((m) => ({default: m.AdminAuthGate})),
+);
 const AdminLayout = lazy(() =>
   import('./pages/admin/AdminLayout').then((m) => ({default: m.AdminLayout})),
 );
@@ -114,23 +117,25 @@ function AppShell() {
     return (
       <>
         <Suspense fallback={<AdminLoadingFallback />}>
-          <AdminLayout>
-            <Suspense fallback={<RouteLoadingFallback />}>
-              {adminSection === 'overview' && <AdminOverview />}
-              {adminSection === 'storefront' && <AdminStorefront />}
-              {adminSection === 'products' && <AdminProducts />}
-              {adminSection === 'categories' && <AdminCategories />}
-              {adminSection === 'brands' && <AdminBrands />}
-              {adminSection === 'promotions' && <AdminPromotions />}
-              {adminSection === 'home-builder' && <AdminHomeBuilder />}
-              {adminSection === 'inventory' && <AdminInventory />}
-              {adminSection === 'orders' && <AdminOrders />}
-              {adminSection === 'inquiries' && <AdminInquiries />}
-              {adminSection === 'loyalty' && <AdminLoyalty />}
-              {adminSection === 'reports' && <AdminReports />}
-              {adminSection === 'settings' && <AdminSettings />}
-            </Suspense>
-          </AdminLayout>
+          <AdminAuthGate>
+            <AdminLayout>
+              <Suspense fallback={<RouteLoadingFallback />}>
+                {adminSection === 'overview' && <AdminOverview />}
+                {adminSection === 'storefront' && <AdminStorefront />}
+                {adminSection === 'products' && <AdminProducts />}
+                {adminSection === 'categories' && <AdminCategories />}
+                {adminSection === 'brands' && <AdminBrands />}
+                {adminSection === 'promotions' && <AdminPromotions />}
+                {adminSection === 'home-builder' && <AdminHomeBuilder />}
+                {adminSection === 'inventory' && <AdminInventory />}
+                {adminSection === 'orders' && <AdminOrders />}
+                {adminSection === 'inquiries' && <AdminInquiries />}
+                {adminSection === 'loyalty' && <AdminLoyalty />}
+                {adminSection === 'reports' && <AdminReports />}
+                {adminSection === 'settings' && <AdminSettings />}
+              </Suspense>
+            </AdminLayout>
+          </AdminAuthGate>
         </Suspense>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>

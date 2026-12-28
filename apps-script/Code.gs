@@ -233,7 +233,7 @@ function doGet(e) {
  * ========================================================================== */
 
 /**
- * Authenticated POST JSON endpoint for future Cloudflare Worker communication.
+ * Authenticated POST JSON endpoint for Cloudflare Worker communication.
  *
  * Expected JSON request body:
  *   {
@@ -246,9 +246,10 @@ function doGet(e) {
  * Fail-closed: if APPS_SCRIPT_SHARED_KEY is missing or shorter than 16 characters
  * in Script Properties, all POST requests are rejected.
  *
- * Phase 1 scope intentionally implements safe foundation ops (ping, list, product/category
- * upsert, active toggle, settings read/set, stock adjustment) while deferring complex
- * order creation and Google Drive uploads to later approved phases.
+ * Phase 3 scope adds soft-delete archive ops (active = false, no row deletion),
+ * active-product guard when archiving a category, and authenticated Offers CRUD
+ * (creating the optional Offers tab on first authenticated write using OFFER_PUBLIC_COLUMNS).
+ * Existing sheet names, headers, and PUBLIC_SETTING_KEYS remain strictly unchanged.
  */
 function doPost(e) {
   try {
@@ -314,6 +315,12 @@ function doPost(e) {
           return jsonResponse({ ok: true, section: 'products', op: 'setActive', data: updated });
         });
       }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archived = setRecordActive_(ss, SHEET_NAMES.PRODUCTS, payload.id, false, true);
+          return jsonResponse({ ok: true, section: 'products', op: 'archive', data: archived });
+        });
+      }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for products.');
     }
 
@@ -338,14 +345,27 @@ function doPost(e) {
       }
       if (op === 'setActive') {
         return withWriteLock_(function () {
-          var updatedCat = setRecordActive_(ss, SHEET_NAMES.CATEGORIES, payload.id, payload.active, false);
+          var targetCatId = requireSafeIdentifier_(payload.id, 'id', 120);
+          var nextCatActive = parseStrictBoolean_(payload.active, 'active');
+          if (!nextCatActive) {
+            assertCategoryHasNoActiveProducts_(ss, targetCatId);
+          }
+          var updatedCat = setRecordActive_(ss, SHEET_NAMES.CATEGORIES, targetCatId, nextCatActive, false);
           return jsonResponse({ ok: true, section: 'categories', op: 'setActive', data: updatedCat });
+        });
+      }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archiveCatId = requireSafeIdentifier_(payload.id, 'id', 120);
+          assertCategoryHasNoActiveProducts_(ss, archiveCatId);
+          var archivedCat = setRecordActive_(ss, SHEET_NAMES.CATEGORIES, archiveCatId, false, false);
+          return jsonResponse({ ok: true, section: 'categories', op: 'archive', data: archivedCat });
         });
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for categories.');
     }
 
-    // --- Offers (optional tab; returns [] if absent) ---
+    // --- Offers (optional tab; returns [] if absent; created only on first authenticated write) ---
     if (section === 'offers') {
       if (op === 'list') {
         var offersSheet = ss.getSheetByName(SHEET_NAMES.OFFERS);
@@ -357,6 +377,24 @@ function doPost(e) {
           exists: Boolean(offersSheet),
           count: allOffers.length,
           data: allOffers,
+        });
+      }
+      if (op === 'upsert') {
+        return withWriteLock_(function () {
+          var savedOffer = upsertOffer_(ss, payload);
+          return jsonResponse({ ok: true, section: 'offers', op: 'upsert', data: savedOffer });
+        });
+      }
+      if (op === 'setActive') {
+        return withWriteLock_(function () {
+          var updatedOffer = setRecordActive_(ss, SHEET_NAMES.OFFERS, payload.id, payload.active, false);
+          return jsonResponse({ ok: true, section: 'offers', op: 'setActive', data: updatedOffer });
+        });
+      }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archivedOffer = setRecordActive_(ss, SHEET_NAMES.OFFERS, payload.id, false, false);
+          return jsonResponse({ ok: true, section: 'offers', op: 'archive', data: archivedOffer });
         });
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for offers.');
@@ -670,6 +708,10 @@ function upsertCategory_(ss, payload) {
     ? parseStrictBoolean_(payload.active, 'active')
     : (existingRowIndex ? isActiveFlag_(existingObj.active) : true);
 
+  if (!nextActive && existingRowIndex && isActiveFlag_(existingObj.active)) {
+    assertCategoryHasNoActiveProducts_(ss, id);
+  }
+
   var responseRecord = {
     id: id,
     name: name,
@@ -683,6 +725,132 @@ function upsertCategory_(ss, payload) {
     name: sanitizeFormulaText_(name),
     description: sanitizeFormulaText_(cleanDescription),
     imageUrl: payload.imageUrl !== undefined ? nextImageUrl : sanitizeFormulaText_(nextImageUrl),
+    active: nextActive,
+  };
+
+  writeObjectToRowPreservingHeaders_(sheet, headerInfo.headers, existingRowIndex, existingObj, sheetRecord);
+  return responseRecord;
+}
+
+/**
+ * Blocks archiving (active = false) a category while any active product references it.
+ * Checks Products sheet rows under the caller's LockService write lock.
+ */
+function assertCategoryHasNoActiveProducts_(ss, categoryId) {
+  var prodSheet = requireSheet_(ss, SHEET_NAMES.PRODUCTS);
+  var rows = sheetToObjects(prodSheet);
+  var target = String(categoryId).trim();
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!isActiveFlag_(row.active)) continue;
+    var rowCategory = String(row.category === null || row.category === undefined ? '' : row.category).trim();
+    if (rowCategory === target) {
+      throw makeAppError_(
+        'CONFLICT',
+        'Cannot archive category "' + target + '" while active products still reference it.'
+      );
+    }
+  }
+}
+
+/**
+ * Returns the optional Offers sheet, creating it on first authenticated write
+ * with the exact OFFER_PUBLIC_COLUMNS headers. Never alters existing sheets.
+ */
+function ensureOffersSheet_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.OFFERS);
+  if (sheet) return sheet;
+
+  sheet = ss.insertSheet(SHEET_NAMES.OFFERS);
+  sheet.getRange(1, 1, 1, OFFER_PUBLIC_COLUMNS.length).setValues([OFFER_PUBLIC_COLUMNS]);
+  return sheet;
+}
+
+function upsertOffer_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
+  var rawTitleAr = payload.titleAr !== undefined ? payload.titleAr : payload.title;
+  var rawTitle = payload.title !== undefined ? payload.title : rawTitleAr;
+  var titleAr = requireNonEmptyString_(rawTitleAr, 'titleAr', 240);
+  var title = toStringOrDefault_(rawTitle, titleAr, 240) || titleAr;
+  var titleEn = toStringOrDefault_(payload.titleEn, titleAr, 240);
+
+  var discountPercent = requirePercentNumber_(payload.discountPercent, 'discountPercent');
+  var startDate = sanitizeDateOrEmpty_(payload.startDate, 'startDate');
+  var endDate = sanitizeDateOrEmpty_(payload.endDate, 'endDate');
+  if (startDate && endDate && endDate < startDate) {
+    throw makeAppError_('VALIDATION_ERROR', 'endDate cannot be earlier than startDate.');
+  }
+
+  var categoryId = '';
+  if (payload.categoryId !== undefined && payload.categoryId !== null && String(payload.categoryId).trim() !== '') {
+    categoryId = requireSafeIdentifier_(payload.categoryId, 'categoryId', 120);
+  }
+
+  var normalizedProductIds = normalizeSafeIdList_(payload.productIds, 'productIds');
+
+  var sheet = ensureOffersSheet_(ss);
+  var headerInfo = getSheetHeaders_(sheet);
+  var idCol = headerInfo.indexByName.id;
+  if (idCol === undefined) {
+    throw makeAppError_('SCHEMA_MISMATCH', 'Offers sheet is missing required "id" header.');
+  }
+
+  var existingRowIndex = findRowIndexByColumnValueStrict_(sheet, idCol, id);
+  var existingObj = existingRowIndex ? rowArrayToObject_(sheet, existingRowIndex, headerInfo.headers) : {};
+
+  var rawDescAr = payload.descriptionAr !== undefined
+    ? payload.descriptionAr
+    : (payload.description !== undefined ? payload.description : existingObj.descriptionAr || existingObj.description || '');
+  var descAr = toStringOrDefault_(rawDescAr, '', 2000);
+  var desc = toStringOrDefault_(
+    payload.description !== undefined ? payload.description : descAr,
+    descAr,
+    2000
+  );
+  var descEn = toStringOrDefault_(payload.descriptionEn, existingObj.descriptionEn || '', 2000);
+  var nextAudience = sanitizeGender_(payload.targetAudience !== undefined ? payload.targetAudience : existingObj.targetAudience);
+  var nextActive = payload.active !== undefined
+    ? parseStrictBoolean_(payload.active, 'active')
+    : (existingRowIndex ? isActiveFlag_(existingObj.active) : true);
+
+  var nextCategoryId = payload.categoryId !== undefined
+    ? categoryId
+    : String(existingObj.categoryId === undefined || existingObj.categoryId === null ? '' : existingObj.categoryId).trim();
+  var nextProductIds = payload.productIds !== undefined
+    ? normalizedProductIds.join(',')
+    : String(existingObj.productIds === undefined || existingObj.productIds === null ? '' : existingObj.productIds).trim();
+
+  var responseRecord = {
+    id: id,
+    title: title,
+    titleAr: titleAr,
+    titleEn: titleEn,
+    description: desc,
+    descriptionAr: descAr,
+    descriptionEn: descEn,
+    discountPercent: discountPercent,
+    startDate: startDate,
+    endDate: endDate,
+    categoryId: nextCategoryId,
+    productIds: nextProductIds,
+    targetAudience: nextAudience,
+    active: nextActive,
+  };
+
+  var sheetRecord = {
+    id: id,
+    title: sanitizeFormulaText_(title),
+    titleAr: sanitizeFormulaText_(titleAr),
+    titleEn: sanitizeFormulaText_(titleEn),
+    description: sanitizeFormulaText_(desc),
+    descriptionAr: sanitizeFormulaText_(descAr),
+    descriptionEn: sanitizeFormulaText_(descEn),
+    discountPercent: discountPercent,
+    startDate: startDate,
+    endDate: endDate,
+    categoryId: nextCategoryId,
+    productIds: nextProductIds,
+    targetAudience: nextAudience,
     active: nextActive,
   };
 
@@ -1139,6 +1307,62 @@ function requireNonNegativeInteger_(val, fieldName) {
     throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a non-negative integer.');
   }
   return num;
+}
+
+function requirePercentNumber_(val, fieldName) {
+  var num = parseStrictFiniteNumber_(val, fieldName);
+  if (num < 0 || num > 100) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be between 0 and 100.');
+  }
+  return Number(num.toFixed(2));
+}
+
+function sanitizeDateOrEmpty_(val, fieldName) {
+  if (val === undefined || val === null) return '';
+  if (typeof val !== 'string') {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be a date string (YYYY-MM-DD).');
+  }
+  var s = val.trim();
+  if (!s) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must use YYYY-MM-DD format.');
+  }
+  var parsed = new Date(s + 'T00:00:00Z');
+  if (isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== s) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" is not a valid calendar date.');
+  }
+  return s;
+}
+
+function normalizeSafeIdList_(val, fieldName) {
+  if (val === undefined || val === null) return [];
+  var rawList = [];
+  if (Array.isArray(val)) {
+    rawList = val;
+  } else if (typeof val === 'string') {
+    var trimmed = val.trim();
+    if (!trimmed) return [];
+    rawList = trimmed.split(',');
+  } else {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" must be an array or comma-separated list of IDs.');
+  }
+  if (rawList.length > 200) {
+    throw makeAppError_('VALIDATION_ERROR', 'Field "' + fieldName + '" contains too many items.');
+  }
+  var seen = {};
+  var result = [];
+  for (var i = 0; i < rawList.length; i++) {
+    var item = rawList[i];
+    if (item === null || item === undefined) continue;
+    var s = String(item).trim();
+    if (!s) continue;
+    var safeId = requireSafeIdentifier_(s, fieldName, 120);
+    if (!Object.prototype.hasOwnProperty.call(seen, safeId)) {
+      seen[safeId] = true;
+      result.push(safeId);
+    }
+  }
+  return result;
 }
 
 function requireNonZeroInteger_(val, fieldName, maxAbs) {

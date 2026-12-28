@@ -15,6 +15,7 @@ import {usePharmacy} from '../../context/PharmacyContext';
 import {IMAGE_PRESETS} from '../../data/seedData';
 import {Category, Subcategory, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
+import {LOCAL_ONLY_CATEGORY_FIELDS} from '../../services/adminApi';
 import {CategoryIcon, ConfirmModal} from '../../components/Shared';
 
 const ICON_OPTIONS = [
@@ -49,6 +50,7 @@ export function AdminCategories() {
   );
 
   const [editing, setEditing] = useState<Category | null>(null);
+  const [saving, setSaving] = useState(false);
   const [newSubAr, setNewSubAr] = useState('');
   const [newSubEn, setNewSubEn] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
@@ -158,14 +160,15 @@ export function AdminCategories() {
     });
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     if (!editing.nameAr.trim()) {
       notify(isRtl ? 'يرجى إدخال اسم القسم بالعربية.' : 'Arabic category name is required.', 'warning');
       return;
     }
-    saveCategory({
+    setSaving(true);
+    const ok = await saveCategory({
       ...editing,
       nameAr: editing.nameAr.trim(),
       nameEn: editing.nameEn.trim() || editing.nameAr.trim(),
@@ -173,7 +176,8 @@ export function AdminCategories() {
       descriptionAr: editing.descriptionAr.trim(),
       descriptionEn: editing.descriptionEn.trim(),
     });
-    setEditing(null);
+    setSaving(false);
+    if (ok) setEditing(null);
   };
 
   return (
@@ -185,8 +189,8 @@ export function AdminCategories() {
           </h1>
           <p className="text-sm text-[#6C808F] mt-1">
             {isRtl
-              ? 'إضافة، تعديل، إخفاء، أو إعادة ترتيب الأقسام الرئيسية وفروعها وتخصيص الأيقونات والصور.'
-              : 'Create, edit, hide, or reorder main categories, subcategories, icons, and images.'}
+              ? `تُزامَن الأعمدة الـ 5 الأساسية (id, name, description, imageUrl, active). حقول محلية فقط: ${LOCAL_ONLY_CATEGORY_FIELDS.join(' · ')}`
+              : `Syncs 5 core columns. Frontend-only fields: ${LOCAL_ONLY_CATEGORY_FIELDS.join(' · ')}`}
           </p>
         </div>
         <button
@@ -450,6 +454,14 @@ export function AdminCategories() {
                     <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
                   </label>
                 </div>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={editing.image && !editing.image.startsWith('data:') ? editing.image : ''}
+                  onChange={(e) => setEditing({...editing, image: e.target.value})}
+                  placeholder="https://example.com/category.jpg (للمزامنة مع Google Sheets)"
+                  className="w-full mb-2 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+                />
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {IMAGE_PRESETS.map((preset) => (
                     <button
@@ -564,9 +576,10 @@ export function AdminCategories() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold btn-press"
+                disabled={saving}
+                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-semibold btn-press"
               >
-                حفظ القسم
+                {saving ? (isRtl ? 'جاري الحفظ...' : 'Saving...') : isRtl ? 'حفظ القسم' : 'Save Category'}
               </button>
             </div>
           </form>
@@ -575,13 +588,13 @@ export function AdminCategories() {
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title="حذف القسم؟"
-        message={`هل تريد بالتأكيد حذف قسم «${deleteTarget?.nameAr || ''}»؟ لا يمكن حذف قسم يحتوي على منتجات رئيسية.`}
-        confirmLabel="حذف"
+        title="أرشفة القسم؟"
+        message={`سيتم إخفاء قسم «${deleteTarget?.nameAr || ''}» (active = false) مع الاحتفاظ بالصف في Google Sheets. يمنع النظام الأرشفة إذا كانت هناك منتجات نشطة مرتبطة به.`}
+        confirmLabel="أرشفة"
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) deleteCategory(deleteTarget.id);
+          if (deleteTarget) void deleteCategory(deleteTarget.id);
           setDeleteTarget(null);
         }}
       />
