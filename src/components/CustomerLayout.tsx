@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../context/PharmacyContext';
 import {buildWhatsAppLink, formatDateTime} from '../utils/format';
+import {getEffectiveWhatsAppNumber} from '../utils/whatsapp';
 import {CartDrawer} from './CartDrawer';
+import {FloatingWhatsAppButton} from './FloatingWhatsAppButton';
 import {FlyingCartOverlay, LogoMark} from './Shared';
 
 export function CustomerLayout({children}: {children: React.ReactNode}) {
@@ -56,7 +58,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
   }, [cartBounceKey]);
 
   const whatsappUrl = buildWhatsAppLink(
-    settings.whatsapp,
+    getEffectiveWhatsAppNumber(settings.whatsapp),
     isRtl
       ? `مرحباً، أود الاستفسار من ${settings.nameAr}`
       : `Hello, I have an inquiry for ${settings.nameEn}`,
@@ -413,6 +415,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
         })}
       </nav>
 
+      <FloatingWhatsAppButton />
       <CartDrawer />
       <FlyingCartOverlay item={flyingItem} />
     </div>

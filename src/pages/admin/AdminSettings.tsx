@@ -1,8 +1,9 @@
 import React, {useState} from 'react';
-import {BellRing, FileSpreadsheet, RotateCcw, Save, Send, Trash2, Upload} from 'lucide-react';
+import {BellRing, ExternalLink, FileSpreadsheet, RotateCcw, Save, Send, Trash2, Upload} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {FUTURE_GOOGLE_SHEETS_CONFIG} from '../../services/dataRepository';
 import {CustomerNotification, PharmacySettings} from '../../types/pharmacy';
+import {buildOfficialWhatsAppUrl, validateWhatsAppNumber} from '../../utils/whatsapp';
 import {ConfirmModal, LogoMark} from '../../components/Shared';
 
 export function AdminSettings() {
@@ -81,16 +82,40 @@ export function AdminSettings() {
     reader.readAsDataURL(file);
   };
 
+  const whatsappCheck = validateWhatsAppNumber(form.whatsapp);
+  const whatsappPreviewUrl =
+    whatsappCheck.valid && !whatsappCheck.isEmpty
+      ? buildOfficialWhatsAppUrl(
+          whatsappCheck.normalized,
+          isRtl
+            ? `مرحباً، أود التواصل مع ${form.nameAr || 'صيدلية البسمة المركزية'}`
+            : `Hello, I would like to contact ${form.nameEn || 'Central Al-Basma Pharmacy'}`,
+        )
+      : '';
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const waValidation = validateWhatsAppNumber(form.whatsapp);
+    if (!waValidation.valid) {
+      notify(
+        (isRtl ? waValidation.errorAr : waValidation.errorEn) || 'رقم واتساب غير صالح.',
+        'warning',
+      );
+      return;
+    }
+    const normalizedWhatsapp = waValidation.isEmpty ? '' : waValidation.normalized;
     setSaving(true);
-    await updateSettings({
+    const ok = await updateSettings({
       ...form,
+      whatsapp: normalizedWhatsapp,
       deliveryFee: Math.max(0, Number(form.deliveryFee) || 0),
       freeDeliveryThreshold: Math.max(0, Number(form.freeDeliveryThreshold) || 0),
       minOrderDiscountThreshold: Math.max(0, Number(form.minOrderDiscountThreshold) || 0),
       minOrderDiscountPercent: Math.max(0, Math.min(100, Number(form.minOrderDiscountPercent) || 0)),
     });
+    if (ok) {
+      setForm((prev) => ({...prev, whatsapp: normalizedWhatsapp}));
+    }
     setSaving(false);
   };
 
@@ -119,8 +144,8 @@ export function AdminSettings() {
         <p className="text-sm text-[#6C808F] mt-1">
           {adminAuth.status === 'authenticated'
             ? isRtl
-              ? 'الإعدادات الأساسية تُحفظ مركزياً في Google Sheets عبر Cloudflare Worker. حقول (phone, whatsapp, address) تبقى للإدارة فقط ولا تُعرض في API العام.'
-              : 'Core settings sync centrally to Google Sheets. phone, whatsapp, and address remain admin-only.'
+              ? 'الإعدادات الأساسية ورقم واتساب الصيدلية تُحفظ مركزياً في Google Sheets عبر Cloudflare Worker. حقلا (phone, address) يبقيان للإدارة فقط ولا يُعرضان في API العام.'
+              : 'Core settings and the Pharmacy WhatsApp Number sync centrally to Google Sheets. phone and address remain admin-only.'
             : isRtl
             ? 'جميع التغييرات تُطبق مباشرة على متجر العملاء وتُحفظ محلياً في المتصفح.'
             : 'All changes immediately update the customer storefront and persist locally.'}
@@ -227,20 +252,62 @@ export function AdminSettings() {
             </p>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#354B5C] mb-1.5">
-              رقم واتساب الصيدلية بالصيغة الدولية (اختياري)
+            <label
+              htmlFor="pharmacy-whatsapp-number"
+              className="block text-xs font-semibold text-[#354B5C] mb-1.5"
+            >
+              {isRtl
+                ? 'رقم واتساب الصيدلية (Pharmacy WhatsApp Number)'
+                : 'Pharmacy WhatsApp Number'}
             </label>
             <input
+              id="pharmacy-whatsapp-number"
               type="text"
               dir="ltr"
               value={form.whatsapp}
               onChange={(e) => setForm({...form, whatsapp: e.target.value})}
-              placeholder="مثال: +2189XXXXXXXX"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm tabular-nums"
+              placeholder="مثال: +218 9X XXX XXXX"
+              className={`w-full px-3.5 py-2.5 rounded-xl border bg-[#F7FAFC] text-sm tabular-nums ${
+                !whatsappCheck.valid ? 'border-[#C66B77]' : 'border-[#DCE7EE]'
+              }`}
             />
-            <p className="text-[11px] text-[#6C808F] mt-1">
-              تظهر أزرار المراسلة عبر واتساب فقط بعد إدخال رقم صحيح هنا.
-            </p>
+            {remoteSync.error && (
+              <p className="text-[11px] text-[#9E424F] mt-1 font-medium">
+                {isRtl
+                  ? `تعذّر تحميل الإعدادات المركزية مؤقتاً: ${remoteSync.error}`
+                  : `Temporary error loading central settings: ${remoteSync.error}`}
+              </p>
+            )}
+            {!whatsappCheck.valid ? (
+              <p className="text-[11px] text-[#9E424F] mt-1 font-medium">
+                {isRtl ? whatsappCheck.errorAr : whatsappCheck.errorEn}
+              </p>
+            ) : !whatsappCheck.isEmpty ? (
+              <div className="mt-1.5 p-2.5 rounded-lg bg-[#EDF7F1] border border-[#CFE8D8] space-y-1">
+                <p className="text-[11px] text-[#145A32] font-semibold tabular-nums">
+                  {isRtl
+                    ? `الرقم الدولي الموحّد قبل الحفظ: ${whatsappCheck.normalized}`
+                    : `Normalized international number: ${whatsappCheck.normalized}`}
+                </p>
+                {whatsappPreviewUrl && (
+                  <a
+                    href={whatsappPreviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E7A46] hover:underline break-all"
+                  >
+                    <span dir="ltr">https://wa.me/{whatsappCheck.normalized}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-[#6C808F] mt-1">
+                {isRtl
+                  ? 'أدخل الرقم متضمناً رمز الدولة الدولي. بعد الحفظ يُخزن مركزياً في Google Sheets ويُستخدم فوراً في جميع أزرار واتساب بالموقع دون إعادة بناء.'
+                  : 'Enter the number with its international country code. Once saved, it syncs centrally to Google Sheets and updates all WhatsApp buttons immediately.'}
+              </p>
+            )}
           </div>
         </div>
 

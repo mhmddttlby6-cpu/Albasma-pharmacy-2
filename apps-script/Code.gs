@@ -68,8 +68,9 @@ var EXPECTED_HEADERS = {
  * Default-deny: any key NOT listed here is treated as private and never exposed publicly.
  *
  * Review your Settings sheet rows before adding any contact keys below.
- * `phone`, `whatsapp`, and `address` are intentionally EXCLUDED until explicitly
- * verified to contain only public pharmacy business details (never personal/private data).
+ * `phone` and `address` remain intentionally EXCLUDED until explicitly
+ * verified. `whatsapp` is exposed here as the public pharmacy business
+ * WhatsApp number managed centrally from Admin Settings.
  */
 var PUBLIC_SETTING_KEYS = {
   storeName: true,
@@ -101,6 +102,8 @@ var PUBLIC_SETTING_KEYS = {
   menPromoSubtitleAr: true,
   womenPromoTitleAr: true,
   womenPromoSubtitleAr: true,
+  whatsapp: true,
+  galleryItems: true,
 };
 
 /**

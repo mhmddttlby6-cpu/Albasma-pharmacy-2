@@ -22,6 +22,8 @@ import {
   mapSheetOfferToFrontend,
   mapSheetProductToFrontend,
   mergeSheetSettings,
+  parseGalleryItemsSetting,
+  serializeGalleryItemsForRemote,
   setAdminCategoryActive,
   setAdminOfferActive,
   setAdminProductActive,
@@ -50,6 +52,7 @@ import {
   CustomerProfile,
   CustomerRoute,
   DeliveryMethod,
+  GalleryItem,
   HomeSectionConfig,
   Locale,
   LoyaltyConfig,
@@ -69,6 +72,7 @@ import {
 } from '../types/pharmacy';
 import {calculatePointsForAmount, computeLoyaltySnapshot, LoyaltySnapshot} from '../utils/loyaltyEngine';
 import {calculateSmartCart, CartCalculationResult} from '../utils/promotionsEngine';
+import {validateWhatsAppNumber} from '../utils/whatsapp';
 
 export interface ToastItem {
   id: string;
@@ -106,6 +110,7 @@ export interface RemoteSyncState {
   lastSyncedAt: string | null;
   offersSheetExists: boolean;
   mediaSheetExists: boolean;
+  gallerySyncedFromRemote: boolean;
 }
 
 interface PharmacyContextValue {
@@ -135,6 +140,7 @@ interface PharmacyContextValue {
   promotions: Promotion[];
   offers: Offer[];
   banners: PromoBanner[];
+  galleryItems: GalleryItem[];
   homeSections: HomeSectionConfig[];
   orders: Order[];
   movements: StockMovement[];
@@ -242,6 +248,11 @@ interface PharmacyContextValue {
   saveBanner: (banner: Omit<PromoBanner, 'id'> & {id?: string}) => void;
   deleteBanner: (bannerId: string) => void;
   reorderBanners: (next: PromoBanner[]) => void;
+  saveGalleryItem: (item: Omit<GalleryItem, 'id' | 'createdAt'> & {id?: string}) => Promise<boolean>;
+  reorderGalleryItems: (next: GalleryItem[]) => Promise<boolean>;
+  toggleGalleryItemVisible: (id: string) => Promise<boolean>;
+  archiveGalleryItem: (id: string) => Promise<boolean>;
+  restoreGalleryItem: (id: string) => Promise<boolean>;
   saveHomeSections: (next: HomeSectionConfig[]) => void;
   updateLoyaltyConfig: (next: LoyaltyConfig) => void;
   saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
@@ -288,6 +299,7 @@ function parseLocationPath(): {
       'brands',
       'promotions',
       'home-builder',
+      'gallery',
       'inventory',
       'orders',
       'inquiries',
@@ -364,6 +376,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [promotions, setPromotions] = useState<Promotion[]>(initial.promotions);
   const [offers, setOffers] = useState<Offer[]>(initial.offers);
   const [banners, setBanners] = useState<PromoBanner[]>(initial.banners);
+  const [galleryItems, setGalleryItems] = useState<GalleryItem[]>(initial.gallery);
   const [homeSections, setHomeSections] = useState<HomeSectionConfig[]>(initial.homeSections);
   const [orders, setOrders] = useState<Order[]>(initial.orders);
   const [movements, setMovements] = useState<StockMovement[]>(initial.movements);
@@ -400,6 +413,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     lastSyncedAt: null,
     offersSheetExists: false,
     mediaSheetExists: false,
+    gallerySyncedFromRemote: false,
   });
 
   // Persistence effects (void callbacks)
@@ -421,6 +435,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   useEffect(() => {
     pharmacyRepository.save('banners', banners);
   }, [banners]);
+  useEffect(() => {
+    pharmacyRepository.save('gallery', galleryItems);
+  }, [galleryItems]);
   useEffect(() => {
     pharmacyRepository.save('homeSections', homeSections);
   }, [homeSections]);
@@ -601,6 +618,52 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         }),
       );
 
+      // Hydrate gallery images stored in Google Drive as banner assets with entityId prefix "gal-".
+      // Never override authoritative gallery metadata (visible/archived/order/title/description).
+      const remoteGalleryMedia = activeMedia
+        .filter((m) => m.entityType === 'banner' && String(m.entityId || '').startsWith('gal-') && m.imageUrl)
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      if (remoteGalleryMedia.length > 0) {
+        setGalleryItems((prev) => {
+          const next = [...prev];
+          const indexById = new Map(next.map((item, idx) => [item.id, idx]));
+          const latestByEntity = new Map<string, PublicMediaAsset>();
+          for (const asset of remoteGalleryMedia) {
+            latestByEntity.set(asset.entityId, asset);
+          }
+          for (const [entityId, asset] of latestByEntity.entries()) {
+            const existingIdx = indexById.get(entityId);
+            if (existingIdx !== undefined) {
+              const cur = next[existingIdx];
+              // Preserve archived/hidden flags and custom metadata; only backfill missing imageUrl or mediaId
+              if (!cur.imageUrl || !cur.mediaId) {
+                next[existingIdx] = {
+                  ...cur,
+                  imageUrl: cur.imageUrl || asset.imageUrl,
+                  mediaId: cur.mediaId || asset.id,
+                };
+              }
+            } else {
+              next.push({
+                id: entityId,
+                titleAr: 'صورة من الصيدلية',
+                titleEn: 'Pharmacy photo',
+                descriptionAr: '',
+                descriptionEn: '',
+                imageUrl: asset.imageUrl,
+                category: 'other',
+                order: asset.sortOrder || next.length + 1,
+                visible: true,
+                archived: false,
+                mediaId: asset.id,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          }
+          return next.sort((a, b) => (a.order || 0) - (b.order || 0));
+        });
+      }
+
       const logoAssets = activeMedia
         .filter((m) => m.entityType === 'logo' && m.imageUrl)
         .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
@@ -621,6 +684,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteOffers = Array.isArray(res.data.offers) ? res.data.offers : [];
       const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
       const remoteMedia = Array.isArray(res.data.media) ? res.data.media : [];
+      const remoteGallery = parseGalleryItemsSetting(remoteSettings);
 
       setProducts((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -639,6 +703,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
+      if (remoteGallery !== null) {
+        setGalleryItems(remoteGallery);
+      }
       setMediaAssets(remoteMedia);
       applyMediaHydration(remoteMedia);
       setRemoteSync((prev) => ({
@@ -646,11 +713,19 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         mode: 'remote',
         error: null,
         lastSyncedAt: new Date().toISOString(),
+        gallerySyncedFromRemote: remoteGallery !== null,
       }));
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
         // Expected on static hosting (e.g. GitHub Pages) or Vite dev without Worker
         setRemoteSync((prev) => ({...prev, mode: 'local', error: null}));
+      } else {
+        // Surface temporary upstream failures cleanly without fabricating a fallback WhatsApp number
+        const message =
+          err instanceof ApiClientError
+            ? err.message
+            : 'تعذّر تحميل إعدادات المتجر المركزية مؤقتاً. حاول تحديث الصفحة.';
+        setRemoteSync((prev) => ({...prev, error: message}));
       }
     }
   }, [applyMediaHydration]);
@@ -698,6 +773,10 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
+      const remoteGallery = parseGalleryItemsSetting(remoteSettings);
+      if (remoteGallery !== null) {
+        setGalleryItems(remoteGallery);
+      }
       setMediaAssets(activeRemoteMedia);
       applyMediaHydration(activeRemoteMedia);
 
@@ -708,6 +787,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         lastSyncedAt: new Date().toISOString(),
         offersSheetExists: Boolean(offRes.exists),
         mediaSheetExists: Boolean(mediaRes.exists),
+        gallerySyncedFromRemote: remoteGallery !== null,
       });
     } catch (err) {
       const message =
@@ -845,7 +925,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       // Clear local session state even if network fails
     }
     if (remoteSync.mode === 'remote') {
-      setSettings((prev) => ({...prev, phone: '', whatsapp: '', address: ''}));
+      // Keep public pharmacy WhatsApp number intact; only clear admin-only phone and address.
+      setSettings((prev) => ({...prev, phone: '', address: ''}));
     }
     setAdminAuth({status: 'unauthenticated'});
     notify('تم تسجيل الخروج من لوحة الإدارة.', 'info');
@@ -1774,6 +1855,158 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setBanners(next.map((b, idx) => ({...b, order: idx + 1})));
   }, []);
 
+  const syncGalleryToRemote = useCallback(
+    async (nextItems: GalleryItem[]): Promise<boolean> => {
+      if (adminAuth.status !== 'authenticated') return true;
+      const unsafe = nextItems.find((item) => !isRemoteSafeImageUrl(item.imageUrl));
+      if (unsafe) {
+        notify(
+          `رابط الصورة «${unsafe.titleAr}» غير مدعوم للمزامنة. ارفع الصورة إلى Google Drive أو استخدم رابط HTTPS.`,
+          'warning',
+        );
+        return false;
+      }
+      try {
+        await saveAdminSettings({
+          galleryItems: serializeGalleryItemsForRemote(nextItems),
+        });
+        setRemoteSync((prev) => ({
+          ...prev,
+          lastSyncedAt: new Date().toISOString(),
+          gallerySyncedFromRemote: true,
+        }));
+        return true;
+      } catch (err) {
+        handleAdminApiError(err, 'تعذّرت مزامنة بيانات المعرض مع Google Sheets.');
+        return false;
+      }
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const normalizeGalleryOrder = (items: GalleryItem[]): GalleryItem[] =>
+    [...items]
+      .sort((a, b) => (a.order || 0) - (b.order || 0))
+      .map((g, idx) => ({...g, order: idx + 1}));
+
+  const saveGalleryItem = useCallback(
+    async (item: Omit<GalleryItem, 'id' | 'createdAt'> & {id?: string}): Promise<boolean> => {
+      const targetId = item.id?.trim() || `gal-${Date.now()}`;
+      const existing = galleryItems.find((g) => g.id === targetId);
+      const saved: GalleryItem = {
+        ...item,
+        id: targetId,
+        createdAt: existing?.createdAt || new Date().toISOString(),
+      };
+      const has = galleryItems.some((g) => g.id === targetId);
+      const nextList = normalizeGalleryOrder(
+        has ? galleryItems.map((g) => (g.id === targetId ? saved : g)) : [...galleryItems, saved],
+      );
+
+      if (adminAuth.status === 'authenticated') {
+        const ok = await syncGalleryToRemote(nextList);
+        if (!ok) return false;
+      }
+
+      setGalleryItems(nextList);
+      notify(
+        adminAuth.status === 'authenticated'
+          ? existing
+            ? 'تم تحديث صورة المعرض ومزامنتها في Google Sheets.'
+            : 'تمت إضافة الصورة وحفظ بياناتها في Google Sheets.'
+          : existing
+          ? 'تم تحديث صورة المعرض محلياً.'
+          : 'تمت إضافة الصورة إلى المعرض محلياً.',
+        'success',
+      );
+      return true;
+    },
+    [adminAuth.status, galleryItems, notify, syncGalleryToRemote],
+  );
+
+  const reorderGalleryItems = useCallback(
+    async (next: GalleryItem[]): Promise<boolean> => {
+      const normalized = next.map((item, idx) => ({...item, order: idx + 1}));
+      if (adminAuth.status === 'authenticated') {
+        const ok = await syncGalleryToRemote(normalized);
+        if (!ok) return false;
+      }
+      setGalleryItems(normalized);
+      notify(
+        adminAuth.status === 'authenticated'
+          ? 'تم حفظ ترتيب صور المعرض ومزامنته لجميع الأجهزة.'
+          : 'تم حفظ ترتيب صور المعرض محلياً.',
+        'success',
+      );
+      return true;
+    },
+    [adminAuth.status, notify, syncGalleryToRemote],
+  );
+
+  const toggleGalleryItemVisible = useCallback(
+    async (id: string): Promise<boolean> => {
+      const target = galleryItems.find((g) => g.id === id);
+      if (!target) return false;
+      const nextVisible = !target.visible;
+      const nextList = galleryItems.map((g) => (g.id === id ? {...g, visible: nextVisible} : g));
+
+      if (adminAuth.status === 'authenticated') {
+        const ok = await syncGalleryToRemote(nextList);
+        if (!ok) return false;
+      }
+
+      setGalleryItems(nextList);
+      notify(
+        nextVisible ? 'تم تفعيل عرض الصورة في الصفحة الرئيسية.' : 'تم إخفاء الصورة من الصفحة الرئيسية.',
+        'info',
+      );
+      return true;
+    },
+    [adminAuth.status, galleryItems, notify, syncGalleryToRemote],
+  );
+
+  const archiveGalleryItem = useCallback(
+    async (id: string): Promise<boolean> => {
+      const target = galleryItems.find((g) => g.id === id);
+      if (!target) return false;
+      const nextList = galleryItems.map((g) =>
+        g.id === id ? {...g, archived: true, visible: false} : g,
+      );
+
+      if (adminAuth.status === 'authenticated') {
+        const ok = await syncGalleryToRemote(nextList);
+        if (!ok) return false;
+      }
+
+      setGalleryItems(nextList);
+      if (target.mediaId && adminAuth.status === 'authenticated') {
+        await archiveMediaAsset(target.mediaId);
+      } else {
+        notify('تمت أرشفة الصورة مع الاحتفاظ بسجلها.', 'info');
+      }
+      return true;
+    },
+    [adminAuth.status, archiveMediaAsset, galleryItems, notify, syncGalleryToRemote],
+  );
+
+  const restoreGalleryItem = useCallback(
+    async (id: string): Promise<boolean> => {
+      const nextList = galleryItems.map((g) =>
+        g.id === id ? {...g, archived: false, visible: true} : g,
+      );
+
+      if (adminAuth.status === 'authenticated') {
+        const ok = await syncGalleryToRemote(nextList);
+        if (!ok) return false;
+      }
+
+      setGalleryItems(nextList);
+      notify('تمت استعادة الصورة إلى المعرض.', 'success');
+      return true;
+    },
+    [adminAuth.status, galleryItems, notify, syncGalleryToRemote],
+  );
+
   const saveHomeSections = useCallback(
     (next: HomeSectionConfig[]) => {
       setHomeSections(next.map((s, idx) => ({...s, order: idx + 1})));
@@ -1879,23 +2112,32 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const updateSettings = useCallback(
     async (next: PharmacySettings): Promise<boolean> => {
+      const waValidation = validateWhatsAppNumber(next.whatsapp);
+      if (!waValidation.valid) {
+        notify(waValidation.errorAr || 'رقم واتساب الصيدلية غير صالح.', 'warning');
+        return false;
+      }
+      const normalizedSettings: PharmacySettings = {
+        ...next,
+        whatsapp: waValidation.isEmpty ? '' : waValidation.normalized,
+      };
       if (adminAuth.status === 'authenticated') {
-        if (!isRemoteSafeImageUrl(next.logoUrl)) {
+        if (!isRemoteSafeImageUrl(normalizedSettings.logoUrl)) {
           notify('رابط الشعار غير مدعوم للمزامنة. استخدم رابط HTTPS أو مسار يبدأ بـ /.', 'warning');
           return false;
         }
         try {
-          await saveAdminSettings(buildSettingsPatchForRemote(next));
-          setSettings(next);
-          setRemoteSync((prev) => ({...prev, lastSyncedAt: new Date().toISOString()}));
-          notify('تم حفظ إعدادات الصيدلية في Google Sheets بنجاح.', 'success');
+          await saveAdminSettings(buildSettingsPatchForRemote(normalizedSettings));
+          setSettings(normalizedSettings);
+          setRemoteSync((prev) => ({...prev, error: null, lastSyncedAt: new Date().toISOString()}));
+          notify('تم حفظ إعدادات الصيدلية ورقم واتساب في Google Sheets بنجاح.', 'success');
           return true;
         } catch (err) {
           handleAdminApiError(err, 'تعذّر حفظ الإعدادات في Google Sheets.');
           return false;
         }
       }
-      setSettings(next);
+      setSettings(normalizedSettings);
       notify('تم حفظ إعدادات الصيدلية محلياً.', 'success');
       return true;
     },
@@ -1910,6 +2152,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setPromotions(fresh.promotions);
     setOffers(fresh.offers);
     setBanners(fresh.banners);
+    setGalleryItems(fresh.gallery);
     setHomeSections(fresh.homeSections);
     setOrders(fresh.orders);
     setMovements(fresh.movements);
@@ -1947,6 +2190,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     promotions,
     offers,
     banners,
+    galleryItems,
     homeSections,
     orders,
     movements,
@@ -2014,6 +2258,11 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     saveBanner,
     deleteBanner,
     reorderBanners,
+    saveGalleryItem,
+    reorderGalleryItems,
+    toggleGalleryItemVisible,
+    archiveGalleryItem,
+    restoreGalleryItem,
     saveHomeSections,
     updateLoyaltyConfig,
     saveOffer,

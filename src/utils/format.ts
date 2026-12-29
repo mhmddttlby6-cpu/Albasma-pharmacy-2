@@ -119,9 +119,10 @@ export const ORDER_STATUS_META: Record<
 };
 
 export function buildWhatsAppLink(whatsappNumber: string, message: string): string {
-  const digits = (whatsappNumber || '').replace(/[^\d]/g, '');
+  const digits = String(whatsappNumber ?? '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
+  if (!digits || !/^\d+$/.test(digits)) return '';
   const cleanNumber = digits.startsWith('00') ? digits.slice(2) : digits;
-  if (cleanNumber.length < 7) return '';
+  if (cleanNumber.startsWith('0') || cleanNumber.length < 7 || cleanNumber.length > 15) return '';
   return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`;
 }
 

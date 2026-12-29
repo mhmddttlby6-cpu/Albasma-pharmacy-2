@@ -1,6 +1,6 @@
 import { apiRequest, ApiJsonResponse } from './apiClient';
 import type { PublicMediaAsset } from './mediaApi';
-import { Category, Offer, PharmacySettings, Product, TargetAudience } from '../types/pharmacy';
+import { Category, GalleryCategory, GalleryItem, Offer, PharmacySettings, Product, TargetAudience } from '../types/pharmacy';
 
 /**
  * Field synchronization matrix matching the confirmed Google Sheets schemas.
@@ -55,7 +55,7 @@ export const LOCAL_ONLY_CATEGORY_FIELDS = [
   'order',
 ] as const;
 
-export const ADMIN_ONLY_SETTING_KEYS = ['phone', 'whatsapp', 'address'] as const;
+export const ADMIN_ONLY_SETTING_KEYS = ['phone', 'address'] as const;
 
 export interface SheetProductRow {
   id?: string;
@@ -414,6 +414,100 @@ export function buildSettingsPatchForRemote(settings: PharmacySettings): Record<
     minOrderBeforeMsgAr: settings.minOrderBeforeMsgAr,
     minOrderUnlockedMsgAr: settings.minOrderUnlockedMsgAr,
   };
+}
+
+const VALID_GALLERY_CATEGORIES = new Set<GalleryCategory>([
+  'interior',
+  'exterior',
+  'services',
+  'products',
+  'promotions',
+  'team',
+  'other',
+]);
+
+/**
+ * Parses the centralized `galleryItems` JSON row from Google Sheets `Settings`.
+ * Returns `null` when the key is absent (so older backends fall back safely to Drive media + local state).
+ * Returns `GalleryItem[]` (including empty `[]`) when the key exists, making Sheets authoritative across all devices.
+ */
+export function parseGalleryItemsSetting(rows: SheetSettingRow[]): GalleryItem[] | null {
+  const entry = rows.find((r) => String(r.key || '').trim() === 'galleryItems');
+  if (!entry) return null;
+
+  let parsed: unknown = entry.value;
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const out: GalleryItem[] = [];
+  const seen = new Set<string>();
+  parsed.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    const imageUrl = String(obj.imageUrl || '').trim();
+    const titleAr = String(obj.titleAr || '').trim();
+    if (!id || seen.has(id) || !imageUrl || !titleAr) return;
+    if (!isRemoteSafeImageUrl(imageUrl)) return;
+    seen.add(id);
+
+    const rawCat = String(obj.category || 'other').trim().toLowerCase() as GalleryCategory;
+    const category: GalleryCategory = VALID_GALLERY_CATEGORIES.has(rawCat) ? rawCat : 'other';
+    const orderNum = Number(obj.order);
+
+    out.push({
+      id,
+      titleAr,
+      titleEn: typeof obj.titleEn === 'string' ? obj.titleEn : '',
+      descriptionAr: typeof obj.descriptionAr === 'string' ? obj.descriptionAr : '',
+      descriptionEn: typeof obj.descriptionEn === 'string' ? obj.descriptionEn : '',
+      imageUrl,
+      category,
+      order: Number.isFinite(orderNum) && orderNum >= 0 ? Math.floor(orderNum) : idx + 1,
+      visible: parseBoolFlag(obj.visible, true),
+      archived: parseBoolFlag(obj.archived, false),
+      mediaId: typeof obj.mediaId === 'string' && obj.mediaId.trim() ? obj.mediaId.trim() : undefined,
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt.trim()
+          ? obj.createdAt.trim()
+          : new Date().toISOString(),
+    });
+  });
+
+  return out.sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+export function serializeGalleryItemsForRemote(items: GalleryItem[]): string {
+  const normalized = [...items]
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map((item, idx) => {
+      const clean: Record<string, unknown> = {
+        id: item.id.trim(),
+        titleAr: item.titleAr.trim(),
+        titleEn: (item.titleEn || '').trim(),
+        descriptionAr: (item.descriptionAr || '').trim(),
+        descriptionEn: (item.descriptionEn || '').trim(),
+        imageUrl: item.imageUrl.trim(),
+        category: item.category,
+        order: idx + 1,
+        visible: Boolean(item.visible),
+        archived: Boolean(item.archived),
+        createdAt: item.createdAt || new Date().toISOString(),
+      };
+      if (item.mediaId?.trim()) {
+        clean.mediaId = item.mediaId.trim();
+      }
+      return clean;
+    });
+  return JSON.stringify(normalized);
 }
 
 // --- Public Storefront API ---

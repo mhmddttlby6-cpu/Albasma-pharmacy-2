@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {buildWhatsAppLink, formatCurrency, getStockState} from '../../utils/format';
+import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 import {getActivePromotions, resolveProductPrice} from '../../utils/promotionsEngine';
 import {ProductCard} from '../../components/ProductCard';
 import {ProductImage} from '../../components/Shared';
@@ -156,7 +157,7 @@ export function ProductDetailPage() {
   };
 
   const whatsappUrl = buildWhatsAppLink(
-    settings.whatsapp,
+    getEffectiveWhatsAppNumber(settings.whatsapp),
     isRtl
       ? `مرحباً، أود الاستفسار عن المنتج: ${product.nameAr} (SKU: ${product.sku})`
       : `Hello, I want to ask about: ${product.nameEn} (SKU: ${product.sku})`,

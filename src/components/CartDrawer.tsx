@@ -1,7 +1,11 @@
-import React from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
+  MapPin,
+  MessageCircle,
   Minus,
   Plus,
   ShoppingBag,
@@ -11,8 +15,15 @@ import {
   X,
 } from 'lucide-react';
 import {usePharmacy} from '../context/PharmacyContext';
+import {DeliveryMethod} from '../types/pharmacy';
 import {formatCurrency} from '../utils/format';
-import {resolveProductPrice} from '../utils/promotionsEngine';
+import {calculateSmartCart, resolveProductPrice} from '../utils/promotionsEngine';
+import {
+  buildOfficialWhatsAppUrl,
+  buildWhatsAppOrderMessage,
+  getEffectiveWhatsAppNumber,
+  validateCustomerPhone,
+} from '../utils/whatsapp';
 import {ProductImage} from './Shared';
 
 export function CartDrawer() {
@@ -24,18 +35,122 @@ export function CartDrawer() {
     products,
     promotions,
     settings,
+    remoteSync,
     smartCart,
+    loyaltySnapshot,
+    customerProfile,
     addToCart,
     addBundleToCart,
     updateCartQty,
     removeFromCart,
     navigateCustomer,
+    notify,
   } = usePharmacy();
 
-  if (!cartOpen) return null;
+  const [waOpen, setWaOpen] = useState(false);
+  const [waName, setWaName] = useState('');
+  const [waPhone, setWaPhone] = useState('');
+  const [waMethod, setWaMethod] = useState<DeliveryMethod>('delivery');
+  const [waAddress, setWaAddress] = useState('');
+  const [waNotes, setWaNotes] = useState('');
+  const [waCopied, setWaCopied] = useState(false);
+  const [waTouched, setWaTouched] = useState(false);
 
   const isRtl = locale === 'ar';
   const cur = (n: number) => formatCurrency(n, locale, settings.currencyAr, settings.currencyEn);
+
+  const waCalc = useMemo(
+    () =>
+      calculateSmartCart({
+        cart,
+        products,
+        promotions,
+        settings,
+        deliveryMethod: waMethod,
+        validOrdersCount: loyaltySnapshot.validOrderCount,
+        customerTier: loyaltySnapshot.tier,
+      }),
+    [cart, products, promotions, settings, waMethod, loyaltySnapshot.validOrderCount, loyaltySnapshot.tier],
+  );
+
+  const effectiveWaNumber = getEffectiveWhatsAppNumber(settings.whatsapp);
+  const waErrors = useMemo(() => {
+    const errs: {name?: string; phone?: string; address?: string} = {};
+    if (waName.trim().length < 2) {
+      errs.name = isRtl ? 'أدخل الاسم الكامل (حرفين على الأقل).' : 'Enter your full name.';
+    }
+    if (!validateCustomerPhone(waPhone)) {
+      errs.phone = isRtl ? 'أدخل رقم هاتف صحيح.' : 'Enter a valid phone number.';
+    }
+    if (waMethod === 'delivery' && waAddress.trim().length < 5) {
+      errs.address = isRtl ? 'أدخل عنوان التوصيل بوضوح.' : 'Enter delivery address.';
+    }
+    return errs;
+  }, [waName, waPhone, waMethod, waAddress, isRtl]);
+
+  const waFormValid =
+    waCalc.lines.length > 0 && !waErrors.name && !waErrors.phone && !waErrors.address;
+
+  const waMessage = useMemo(() => {
+    if (waCalc.lines.length === 0) return '';
+    return buildWhatsAppOrderMessage({
+      pharmacyName: isRtl ? settings.nameAr : settings.nameEn,
+      items: waCalc.lines.map((l) => ({
+        name: isRtl ? l.product.nameAr : l.product.nameEn,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+        lineTotal: l.lineFinalTotal,
+        promoLabel: l.appliedPromoName,
+      })),
+      originalSubtotal: waCalc.originalSubtotal,
+      totalDiscount: waCalc.totalDiscount,
+      deliveryFee: waCalc.deliveryFee,
+      total: waCalc.totalBeforeLoyaltyPoints,
+      deliveryMethod: waMethod,
+      customerName: waName.trim() || (isRtl ? 'غير محدد' : 'Not provided'),
+      customerPhone: waPhone.trim() || (isRtl ? 'غير محدد' : 'Not provided'),
+      address: waAddress.trim(),
+      notes: waNotes.trim(),
+      currencyAr: settings.currencyAr,
+      currencyEn: settings.currencyEn,
+      locale,
+    });
+  }, [waCalc, isRtl, settings.nameAr, settings.nameEn, settings.currencyAr, settings.currencyEn, waMethod, waName, waPhone, waAddress, waNotes, locale]);
+
+  const waOrderUrl =
+    waFormValid && effectiveWaNumber
+      ? buildOfficialWhatsAppUrl(effectiveWaNumber, waMessage)
+      : '';
+
+  const openWhatsAppPanel = () => {
+    if (!waOpen) {
+      if (!waName && customerProfile.loggedIn && customerProfile.name) {
+        setWaName(customerProfile.name);
+      }
+      if (!waPhone && customerProfile.loggedIn && customerProfile.phone) {
+        setWaPhone(customerProfile.phone);
+      }
+      if (!waAddress && customerProfile.address) {
+        setWaAddress(customerProfile.address);
+      }
+    }
+    setWaOpen((prev) => !prev);
+  };
+
+  const handleCopyWaMessage = async () => {
+    setWaTouched(true);
+    if (!waFormValid || !waMessage) return;
+    try {
+      await navigator.clipboard.writeText(waMessage);
+      setWaCopied(true);
+      notify(isRtl ? 'تم نسخ نص الطلب. يمكنك لصقه وإرساله في واتساب.' : 'Order message copied.', 'success');
+      window.setTimeout(() => setWaCopied(false), 2500);
+    } catch {
+      notify(isRtl ? 'تعذّر النسخ التلقائي. يمكنك تحديد النص ونسخه.' : 'Could not copy automatically.', 'warning');
+    }
+  };
+
+  if (!cartOpen) return null;
 
   const freeDeliveryMsg = smartCart.freeDeliveryUnlocked
     ? settings.freeDeliveryUnlockedMsgAr || 'ممتاز! حصلت على التوصيل المجاني 🎉'
@@ -387,6 +502,180 @@ export function CartDrawer() {
             >
               {isRtl ? 'متابعة إتمام الطلب (دفع عند الاستلام)' : 'Proceed to Checkout (COD)'}
             </button>
+
+            <button
+              type="button"
+              onClick={openWhatsAppPanel}
+              aria-expanded={waOpen}
+              className="btn-press w-full py-2.5 px-4 rounded-xl border border-[#1E7A46] bg-[#EDF7F1] hover:bg-[#DCF0E4] text-[#145A32] text-sm font-bold transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>{isRtl ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}</span>
+            </button>
+
+            {waOpen && (
+              <div className="mt-2 p-3.5 rounded-xl bg-white border border-[#DCE7EE] space-y-2.5 max-h-72 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#1E3140]">
+                    {isRtl ? 'بيانات الطلب عبر واتساب' : 'WhatsApp Order Details'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setWaOpen(false)}
+                    className="text-xs text-[#6C808F] hover:text-[#1E3140]"
+                  >
+                    {isRtl ? 'إخفاء' : 'Hide'}
+                  </button>
+                </div>
+
+                {!effectiveWaNumber && (
+                  <p className="text-[11px] text-[#7D4B10] bg-[#FDF4E6] rounded-lg p-2">
+                    {remoteSync.error
+                      ? isRtl
+                        ? 'تعذّر تحميل رقم واتساب الصيدلية مؤقتاً. يمكنك نسخ رسالة الطلب أدناه أو تحديث الصفحة.'
+                        : 'Could not load the pharmacy WhatsApp number temporarily. You can copy the message below or refresh.'
+                      : isRtl
+                      ? 'رقم واتساب الصيدلية غير مضاف حالياً. يمكنك تجهيز الرسالة ونسخها، أو إضافة الرقم من إعدادات الإدارة.'
+                      : 'Pharmacy WhatsApp number is not set. You can copy the order message or configure the number in Admin Settings.'}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setWaMethod('delivery')}
+                    className={`py-1.5 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1 ${
+                      waMethod === 'delivery'
+                        ? 'bg-[#EDF5F9] border-[#1D6F8A] text-[#1D6F8A]'
+                        : 'bg-[#F7FAFC] border-[#DCE7EE] text-[#536878]'
+                    }`}
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'توصيل' : 'Delivery'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWaMethod('pickup')}
+                    className={`py-1.5 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1 ${
+                      waMethod === 'pickup'
+                        ? 'bg-[#EAF6F2] border-[#267E66] text-[#1E6652]'
+                        : 'bg-[#F7FAFC] border-[#DCE7EE] text-[#536878]'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'استلام' : 'Pickup'}</span>
+                  </button>
+                </div>
+
+                <div>
+                  <input
+                    type="text"
+                    value={waName}
+                    onChange={(e) => setWaName(e.target.value)}
+                    placeholder={isRtl ? 'الاسم الكامل *' : 'Full name *'}
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs"
+                  />
+                  {waTouched && waErrors.name && (
+                    <p className="text-[11px] text-[#9E424F] mt-0.5">{waErrors.name}</p>
+                  )}
+                </div>
+
+                <div>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                    placeholder={isRtl ? 'رقم الهاتف *' : 'Phone number *'}
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs text-end"
+                  />
+                  {waTouched && waErrors.phone && (
+                    <p className="text-[11px] text-[#9E424F] mt-0.5">{waErrors.phone}</p>
+                  )}
+                </div>
+
+                {waMethod === 'delivery' && (
+                  <div>
+                    <input
+                      type="text"
+                      value={waAddress}
+                      onChange={(e) => setWaAddress(e.target.value)}
+                      placeholder={isRtl ? 'عنوان التوصيل *' : 'Delivery address *'}
+                      className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs"
+                    />
+                    {waTouched && waErrors.address && (
+                      <p className="text-[11px] text-[#9E424F] mt-0.5">{waErrors.address}</p>
+                    )}
+                  </div>
+                )}
+
+                <textarea
+                  rows={2}
+                  value={waNotes}
+                  onChange={(e) => setWaNotes(e.target.value)}
+                  placeholder={isRtl ? 'ملاحظات إضافية (اختياري)' : 'Notes (optional)'}
+                  className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs"
+                />
+
+                <p className="text-[11px] text-[#536878] bg-[#F7FAFC] rounded-lg p-2">
+                  {isRtl
+                    ? 'لن يُعتمد أو يُؤكَّد الطلب تلقائياً. يبقى الطلب بانتظار تأكيد الصيدلية بعد إرسال الرسالة عبر واتساب.'
+                    : 'Your order is not confirmed yet. It stays pending pharmacy confirmation after sending the WhatsApp message.'}
+                </p>
+
+                <div className="flex gap-2">
+                  {waOrderUrl ? (
+                    <a
+                      href={waOrderUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        notify(
+                          isRtl
+                            ? 'تم فتح واتساب برسالة الطلب — الطلب بانتظار تأكيد الصيدلية بعد الإرسال.'
+                            : 'WhatsApp opened — order awaits confirmation after sending.',
+                          'info',
+                        )
+                      }
+                      className="btn-press flex-1 py-2.5 px-3 rounded-lg bg-[#1E7A46] hover:bg-[#176238] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>{isRtl ? 'إرسال الطلب عبر واتساب' : 'Send via WhatsApp'}</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWaTouched(true);
+                        if (!effectiveWaNumber && waFormValid) {
+                          notify(
+                            isRtl
+                              ? 'أضف رقم واتساب الصيدلية من إعدادات الإدارة أو انسخ الرسالة.'
+                              : 'Configure WhatsApp number in Admin Settings or copy the message.',
+                            'warning',
+                          );
+                        }
+                      }}
+                      className="btn-press flex-1 py-2.5 px-3 rounded-lg bg-[#1E7A46]/70 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>{isRtl ? 'إرسال عبر واتساب' : 'Send via WhatsApp'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyWaMessage()}
+                    className="btn-press px-3 py-2.5 rounded-lg border border-[#DCE7EE] bg-white hover:bg-[#F7FAFC] text-[#1E3140] text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                    title={isRtl ? 'نسخ نص الطلب' : 'Copy order message'}
+                    aria-label={isRtl ? 'نسخ نص الطلب' : 'Copy order message'}
+                  >
+                    {waCopied ? <Check className="w-4 h-4 text-[#1E7A46]" /> : <Copy className="w-4 h-4" />}
+                    <span>{waCopied ? (isRtl ? 'نُسخ' : 'Copied') : isRtl ? 'نسخ' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </aside>

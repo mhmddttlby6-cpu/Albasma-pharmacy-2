@@ -66,6 +66,9 @@ const AdminPromotions = lazy(() =>
 const AdminHomeBuilder = lazy(() =>
   import('./pages/admin/AdminHomeBuilder').then((m) => ({default: m.AdminHomeBuilder})),
 );
+const AdminGallery = lazy(() =>
+  import('./pages/admin/AdminGallery').then((m) => ({default: m.AdminGallery})),
+);
 const AdminInventory = lazy(() =>
   import('./pages/admin/AdminInventory').then((m) => ({default: m.AdminInventory})),
 );
@@ -127,6 +130,7 @@ function AppShell() {
                 {adminSection === 'brands' && <AdminBrands />}
                 {adminSection === 'promotions' && <AdminPromotions />}
                 {adminSection === 'home-builder' && <AdminHomeBuilder />}
+                {adminSection === 'gallery' && <AdminGallery />}
                 {adminSection === 'inventory' && <AdminInventory />}
                 {adminSection === 'orders' && <AdminOrders />}
                 {adminSection === 'inquiries' && <AdminInquiries />}

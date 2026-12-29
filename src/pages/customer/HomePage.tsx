@@ -23,7 +23,9 @@ import {
   SUGGESTED_SEARCH_QUERIES,
 } from '../../utils/arabicSearch';
 import {buildWhatsAppLink, formatCurrency} from '../../utils/format';
+import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 import {getActivePromotions, resolveProductPrice} from '../../utils/promotionsEngine';
+import {PharmacyGallery} from '../../components/PharmacyGallery';
 import {ProductCard} from '../../components/ProductCard';
 import {PromoCarousel} from '../../components/PromoCarousel';
 import {CategoryImage, LogoMark, ProductImage, SkeletonCard} from '../../components/Shared';
@@ -133,7 +135,7 @@ export function HomePage() {
   };
 
   const whatsappUrl = buildWhatsAppLink(
-    settings.whatsapp,
+    getEffectiveWhatsAppNumber(settings.whatsapp),
     isRtl ? `مرحباً، أود الاستفسار من ${settings.nameAr}` : `Hello from ${settings.nameEn}`,
   );
 
@@ -187,12 +189,12 @@ export function HomePage() {
         return (
           <section key={sec.id} className="max-w-7xl mx-auto px-4 sm:px-6 pt-8">
             <div
-              className="theme-transition rounded-2xl border border-[var(--theme-border-tint)] p-5 sm:p-7 flex flex-col lg:flex-row items-center justify-between gap-6"
+              className="theme-transition rounded-2xl border border-[var(--theme-border-tint)] p-4 sm:p-6 lg:p-7 grid grid-cols-1 lg:grid-cols-12 items-center gap-6 lg:gap-8"
               style={{
                 background: 'linear-gradient(to left, var(--theme-soft), #FFFFFF 60%, var(--theme-accent-soft))',
               }}
             >
-              <div className="space-y-2 text-center lg:text-start max-w-xl">
+              <div className="lg:col-span-5 space-y-3 text-center lg:text-start order-2 lg:order-1">
                 <p className="text-xs font-bold text-[var(--theme-accent)]">
                   {settings.city}
                   <span className="mx-2 opacity-40">·</span>
@@ -202,10 +204,10 @@ export function HomePage() {
                       : `Free delivery over ${cur(settings.freeDeliveryThreshold)}`}
                   </span>
                 </p>
-                <h2 className="text-xl sm:text-2xl font-extrabold text-[#1E3140] leading-snug">
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140] leading-snug">
                   {modePromoTitle}
                 </h2>
-                <p className="text-sm text-[#536878] leading-relaxed">{modePromoSubtitle}</p>
+                <p className="text-sm sm:text-base text-[#536878] leading-relaxed">{modePromoSubtitle}</p>
                 <div className="pt-2 flex flex-wrap justify-center lg:justify-start gap-2.5">
                   <button
                     type="button"
@@ -227,10 +229,10 @@ export function HomePage() {
                     <a
                       href={whatsappUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="btn-press inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[var(--theme-border-tint)] bg-white hover:bg-[var(--theme-soft)] text-[#1E3140] text-sm font-semibold whitespace-nowrap"
                     >
-                      <MessageCircle className="w-4 h-4 text-[var(--theme-accent)]" />
+                      <MessageCircle className="w-4 h-4 text-[#1E7A46]" />
                       <span>{isRtl ? 'واتساب' : 'WhatsApp'}</span>
                     </a>
                   ) : (
@@ -245,14 +247,20 @@ export function HomePage() {
                   )}
                 </div>
               </div>
-              <div className="w-full lg:w-[340px] h-44 sm:h-48 rounded-2xl overflow-hidden border border-[var(--theme-border-tint)] shrink-0 bg-white">
-                <ProductImage
-                  src={PHARMACY_IMAGES.hero}
-                  alt={settings.nameAr}
-                  className="w-full h-full"
-                />
+
+              <div className="lg:col-span-7 order-1 lg:order-2 w-full">
+                <div className="aspect-[16/10] sm:aspect-[16/9] w-full rounded-2xl overflow-hidden border border-[var(--theme-border-tint)] bg-white shadow-sm">
+                  <ProductImage
+                    src={PHARMACY_IMAGES.hero}
+                    alt={isRtl ? settings.nameAr : settings.nameEn}
+                    className="w-full h-full"
+                  />
+                </div>
               </div>
             </div>
+
+            {/* Horizontal swipe/drag gallery directly below the main pharmacy image */}
+            <PharmacyGallery />
           </section>
         );
 

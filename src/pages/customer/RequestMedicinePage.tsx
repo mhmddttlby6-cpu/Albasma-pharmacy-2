@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {MessageCircle, ShieldAlert} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {buildWhatsAppLink, formatDateTime} from '../../utils/format';
+import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 
 export function RequestMedicinePage() {
   const {locale, requests, settings, submitMedicineRequest} = usePharmacy();
@@ -50,7 +51,7 @@ export function RequestMedicinePage() {
   };
 
   const whatsappUrl = buildWhatsAppLink(
-    settings.whatsapp,
+    getEffectiveWhatsAppNumber(settings.whatsapp),
     isRtl
       ? `مرحباً، أبحث عن منتج غير متوفر في ${settings.nameAr}: ${productName || ''}`
       : `Hello, I am looking for an unavailable product at ${settings.nameEn}: ${productName || ''}`,

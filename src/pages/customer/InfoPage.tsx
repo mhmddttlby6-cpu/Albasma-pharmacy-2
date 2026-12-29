@@ -3,6 +3,7 @@ import {ChevronDown, ChevronUp, Clock, MapPin, MessageCircle, Phone, ShieldCheck
 import {usePharmacy} from '../../context/PharmacyContext';
 import {FAQ_ITEMS} from '../../data/seedData';
 import {buildWhatsAppLink} from '../../utils/format';
+import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 
 export function InfoPage() {
   const {locale, settings, navigateCustomer} = usePharmacy();
@@ -10,7 +11,7 @@ export function InfoPage() {
   const isRtl = locale === 'ar';
 
   const whatsappUrl = buildWhatsAppLink(
-    settings.whatsapp,
+    getEffectiveWhatsAppNumber(settings.whatsapp),
     isRtl
       ? `مرحباً، أرغب في التواصل مع ${settings.nameAr}`
       : `Hello, I would like to contact ${settings.nameEn}`,

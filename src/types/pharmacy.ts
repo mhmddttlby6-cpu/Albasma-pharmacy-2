@@ -190,6 +190,31 @@ export interface PromoBanner {
   active: boolean;
 }
 
+export type GalleryCategory =
+  | 'interior'
+  | 'exterior'
+  | 'services'
+  | 'products'
+  | 'promotions'
+  | 'team'
+  | 'other';
+
+export interface GalleryItem {
+  id: string;
+  titleAr: string;
+  titleEn?: string;
+  descriptionAr?: string;
+  descriptionEn?: string;
+  imageUrl: string;
+  category: GalleryCategory;
+  order: number;
+  visible: boolean;
+  archived: boolean;
+  /** Linked Google Drive Media sheet record ID when uploaded via backend. */
+  mediaId?: string;
+  createdAt: string;
+}
+
 export type HomeSectionId =
   | 'main_banner'
   | 'carousel'
@@ -392,6 +417,7 @@ export type AdminSection =
   | 'brands'
   | 'promotions'
   | 'home-builder'
+  | 'gallery'
   | 'inventory'
   | 'orders'
   | 'inquiries'

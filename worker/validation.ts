@@ -40,11 +40,24 @@ export const ALLOWED_ADMIN_SETTING_KEYS = new Set<string>([
   'menPromoSubtitleAr',
   'womenPromoTitleAr',
   'womenPromoSubtitleAr',
+  'galleryItems',
+  // Public business WhatsApp number managed centrally from Admin Settings
+  'whatsapp',
   // Admin-only pharmacy contact keys (intentionally EXCLUDED from public doGet settings)
   'phone',
-  'whatsapp',
   'address',
 ]);
+
+const ALLOWED_GALLERY_CATEGORIES = new Set<string>([
+  'interior',
+  'exterior',
+  'services',
+  'products',
+  'promotions',
+  'team',
+  'other',
+]);
+const MAX_GALLERY_ITEMS = 60;
 
 export class ValidationError extends Error {
   readonly field: string;
@@ -329,6 +342,14 @@ export function validateSettingEntry(key: string, value: unknown): { key: string
     return { key: safeKey, value: sanitizeImageUrl(value, 'logoUrl') };
   }
 
+  if (safeKey === 'galleryItems') {
+    return { key: safeKey, value: validateGalleryItemsSetting(value) };
+  }
+
+  if (safeKey === 'whatsapp') {
+    return { key: safeKey, value: validateWhatsAppSetting(value) };
+  }
+
   if (value === null || value === undefined) {
     return { key: safeKey, value: '' };
   }
@@ -360,6 +381,114 @@ export function validateSettingEntry(key: string, value: unknown): { key: string
   }
 
   throw new ValidationError(safeKey, 'Unsupported setting value type.');
+}
+
+function validateWhatsAppSetting(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    throw new ValidationError('whatsapp', 'WhatsApp number must be a string.');
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) return '';
+  // Reject letters or unexpected symbols; allow international formatting chars and bidi marks.
+  const stripped = trimmed.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
+  if (!/^\d+$/.test(stripped)) {
+    throw new ValidationError(
+      'whatsapp',
+      'WhatsApp number must contain digits only in international format (with country code).',
+    );
+  }
+  const normalized = stripped.startsWith('00') ? stripped.slice(2) : stripped;
+  if (normalized.startsWith('0')) {
+    throw new ValidationError(
+      'whatsapp',
+      'WhatsApp number must include the international country code without a leading local 0.',
+    );
+  }
+  if (normalized.length < 7 || normalized.length > 15) {
+    throw new ValidationError(
+      'whatsapp',
+      'WhatsApp international number must be between 7 and 15 digits.',
+    );
+  }
+  return normalized;
+}
+
+function validateGalleryItemsSetting(value: unknown): string {
+  let rawItems: unknown = value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '[]';
+    if (trimmed.length > MAX_SETTING_VALUE_LEN) {
+      throw new ValidationError('galleryItems', 'Gallery setting exceeds maximum length.');
+    }
+    try {
+      rawItems = JSON.parse(trimmed);
+    } catch {
+      throw new ValidationError('galleryItems', 'Gallery setting must be valid JSON.');
+    }
+  }
+  if (!Array.isArray(rawItems)) {
+    throw new ValidationError('galleryItems', 'Gallery setting must be a JSON array.');
+  }
+  if (rawItems.length > MAX_GALLERY_ITEMS) {
+    throw new ValidationError('galleryItems', `Gallery cannot exceed ${MAX_GALLERY_ITEMS} items.`);
+  }
+
+  const seenIds = new Set<string>();
+  const sanitized = rawItems.map((entry, idx) => {
+    const obj = asRecord(entry, `galleryItems[${idx}]`);
+    const id = requireSafeId(obj.id, `galleryItems[${idx}].id`, 120);
+    if (seenIds.has(id)) {
+      throw new ValidationError(`galleryItems[${idx}].id`, `Duplicate gallery item id "${id}".`);
+    }
+    seenIds.add(id);
+
+    const titleAr = requireText(obj.titleAr, `galleryItems[${idx}].titleAr`, 160);
+    const titleEn = optionalText(obj.titleEn, `galleryItems[${idx}].titleEn`, 160) ?? '';
+    const descriptionAr = optionalText(obj.descriptionAr, `galleryItems[${idx}].descriptionAr`, 400) ?? '';
+    const descriptionEn = optionalText(obj.descriptionEn, `galleryItems[${idx}].descriptionEn`, 400) ?? '';
+    const imageUrl = sanitizeImageUrl(obj.imageUrl, `galleryItems[${idx}].imageUrl`);
+    if (!imageUrl) {
+      throw new ValidationError(`galleryItems[${idx}].imageUrl`, 'Gallery imageUrl is required.');
+    }
+
+    const rawCat = typeof obj.category === 'string' ? obj.category.trim().toLowerCase() : 'other';
+    const category = ALLOWED_GALLERY_CATEGORIES.has(rawCat) ? rawCat : 'other';
+    const order =
+      obj.order !== undefined && obj.order !== null
+        ? requireNonNegativeInteger(obj.order, `galleryItems[${idx}].order`)
+        : idx + 1;
+    const visible = obj.visible === undefined ? true : requireStrictBoolean(obj.visible, `galleryItems[${idx}].visible`);
+    const archived = obj.archived === undefined ? false : requireStrictBoolean(obj.archived, `galleryItems[${idx}].archived`);
+    const createdAt = optionalText(obj.createdAt, `galleryItems[${idx}].createdAt`, 40) ?? new Date().toISOString();
+
+    const item: Record<string, unknown> = {
+      id,
+      titleAr,
+      titleEn,
+      descriptionAr,
+      descriptionEn,
+      imageUrl,
+      category,
+      order,
+      visible,
+      archived,
+      createdAt,
+    };
+
+    if (obj.mediaId !== undefined && obj.mediaId !== null && String(obj.mediaId).trim() !== '') {
+      item.mediaId = requireSafeId(String(obj.mediaId), `galleryItems[${idx}].mediaId`, 120);
+    }
+
+    return item;
+  });
+
+  const serialized = JSON.stringify(sanitized);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('galleryItems', 'Serialized gallery data exceeds maximum length (45 KB).');
+  }
+  return serialized;
 }
 
 export function validateStockAdjustment(input: unknown): { productId: string; delta: number } {

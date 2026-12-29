@@ -1,9 +1,15 @@
 import React, {useMemo, useState} from 'react';
-import {Award, CheckCircle2, MapPin, Package, ShieldCheck, Truck} from 'lucide-react';
+import {Award, Check, CheckCircle2, Copy, MapPin, MessageCircle, Package, ShieldCheck, Truck} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {DeliveryMethod, Order, PaymentMethod} from '../../types/pharmacy';
 import {formatCurrency} from '../../utils/format';
 import {calculateSmartCart} from '../../utils/promotionsEngine';
+import {
+  buildOfficialWhatsAppUrl,
+  buildWhatsAppOrderMessage,
+  getEffectiveWhatsAppNumber,
+  validateCustomerPhone,
+} from '../../utils/whatsapp';
 import {ProductImage} from '../../components/Shared';
 
 export function CheckoutPage() {
@@ -13,11 +19,13 @@ export function CheckoutPage() {
     products,
     promotions,
     settings,
+    remoteSync,
     loyaltyConfig,
     loyaltySnapshot,
     customerProfile,
     placeOrder,
     navigateCustomer,
+    notify,
   } = usePharmacy();
   const isRtl = locale === 'ar';
   const cur = (n: number) => formatCurrency(n, locale, settings.currencyAr, settings.currencyEn);
@@ -33,6 +41,7 @@ export function CheckoutPage() {
   const [useLoyaltyPoints, setUseLoyaltyPoints] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [waCopied, setWaCopied] = useState(false);
 
   const calc = useMemo(
     () =>
@@ -58,6 +67,72 @@ export function CheckoutPage() {
     0,
     Number((calc.subtotalAfterDiscounts - loyaltyDiscountValue + calc.deliveryFee).toFixed(2)),
   );
+
+  const effectiveWaNumber = getEffectiveWhatsAppNumber(settings.whatsapp);
+  const waFormValid =
+    calc.lines.length > 0 &&
+    customerName.trim().length >= 2 &&
+    validateCustomerPhone(phone) &&
+    (deliveryMethod !== 'delivery' || address.trim().length >= 5);
+
+  const waMessage = useMemo(() => {
+    if (calc.lines.length === 0) return '';
+    return buildWhatsAppOrderMessage({
+      pharmacyName: isRtl ? settings.nameAr : settings.nameEn,
+      items: calc.lines.map((l) => ({
+        name: isRtl ? l.product.nameAr : l.product.nameEn,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+        lineTotal: l.lineFinalTotal,
+        promoLabel: l.appliedPromoName,
+      })),
+      originalSubtotal: calc.originalSubtotal,
+      totalDiscount: calc.totalDiscount,
+      loyaltyDiscount: loyaltyDiscountValue,
+      deliveryFee: calc.deliveryFee,
+      total: finalTotal,
+      deliveryMethod,
+      customerName: customerName.trim(),
+      customerPhone: phone.trim(),
+      address: address.trim(),
+      notes: notes.trim(),
+      currencyAr: settings.currencyAr,
+      currencyEn: settings.currencyEn,
+      locale,
+    });
+  }, [calc, isRtl, settings.nameAr, settings.nameEn, settings.currencyAr, settings.currencyEn, loyaltyDiscountValue, finalTotal, deliveryMethod, customerName, phone, address, notes, locale]);
+
+  const waOrderUrl =
+    waFormValid && effectiveWaNumber
+      ? buildOfficialWhatsAppUrl(effectiveWaNumber, waMessage)
+      : '';
+
+  const validateFields = () => {
+    const nextErrors: Record<string, string> = {};
+    if (customerName.trim().length < 2) {
+      nextErrors.customerName = isRtl ? 'يرجى إدخال الاسم الكامل.' : 'Please enter your full name.';
+    }
+    if (!validateCustomerPhone(phone)) {
+      nextErrors.phone = isRtl ? 'يرجى إدخال رقم هاتف صحيح.' : 'Please enter a valid phone number.';
+    }
+    if (deliveryMethod === 'delivery' && address.trim().length < 5) {
+      nextErrors.address = isRtl ? 'يرجى إدخال عنوان التوصيل بوضوح.' : 'Please enter your address.';
+    }
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
+  const handleCopyWaMessage = async () => {
+    if (!validateFields() || !waMessage) return;
+    try {
+      await navigator.clipboard.writeText(waMessage);
+      setWaCopied(true);
+      notify(isRtl ? 'تم نسخ رسالة الطلب لإرسالها عبر واتساب.' : 'Order message copied.', 'success');
+      window.setTimeout(() => setWaCopied(false), 2500);
+    } catch {
+      notify(isRtl ? 'تعذّر النسخ التلقائي.' : 'Could not copy automatically.', 'warning');
+    }
+  };
 
   const handleMethodChange = (method: DeliveryMethod) => {
     setDeliveryMethod(method);
@@ -321,12 +396,76 @@ export function CheckoutPage() {
             </label>
           )}
 
-          <button
-            type="submit"
-            className="btn-press w-full py-3.5 px-5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
-          >
-            {isRtl ? `تأكيد الطلب التجريبي (${cur(finalTotal)})` : `Confirm Demo Order (${cur(finalTotal)})`}
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="submit"
+              className="btn-press w-full py-3.5 px-5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
+            >
+              {isRtl ? `تأكيد الطلب التجريبي (${cur(finalTotal)})` : `Confirm Demo Order (${cur(finalTotal)})`}
+            </button>
+
+            <div className="flex gap-2">
+              {waOrderUrl ? (
+                <a
+                  href={waOrderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    notify(
+                      isRtl
+                        ? 'تم فتح واتساب — الطلب بانتظار تأكيد الصيدلية بعد إرسال الرسالة.'
+                        : 'WhatsApp opened — order awaits confirmation after sending.',
+                      'info',
+                    )
+                  }
+                  className="btn-press flex-1 py-3 px-4 rounded-xl bg-[#1E7A46] hover:bg-[#176238] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>{isRtl ? 'إرسال الطلب عبر واتساب' : 'Order via WhatsApp'}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = validateFields();
+                    if (ok && !effectiveWaNumber) {
+                      notify(
+                        remoteSync.error
+                          ? isRtl
+                            ? 'تعذّر تحميل رقم واتساب الصيدلية مؤقتاً. يمكنك نسخ الرسالة أو تحديث الصفحة.'
+                            : 'Could not load the pharmacy WhatsApp number temporarily. You can copy the message or refresh.'
+                          : isRtl
+                          ? 'رقم واتساب الصيدلية غير مضاف بعد. أضفه من الإعدادات أو استخدم زر نسخ الرسالة.'
+                          : 'Pharmacy WhatsApp number is not set. Add it in Settings or copy the message.',
+                        'warning',
+                      );
+                    }
+                  }}
+                  className="btn-press flex-1 py-3 px-4 rounded-xl border border-[#1E7A46] bg-[#EDF7F1] hover:bg-[#DCF0E4] text-[#145A32] text-sm font-bold inline-flex items-center justify-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>{isRtl ? 'إرسال الطلب عبر واتساب' : 'Order via WhatsApp'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleCopyWaMessage()}
+                className="btn-press px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-white hover:bg-[#F7FAFC] text-[#1E3140] text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+                title={isRtl ? 'نسخ نص الطلب' : 'Copy order message'}
+                aria-label={isRtl ? 'نسخ نص الطلب' : 'Copy order message'}
+              >
+                {waCopied ? <Check className="w-4 h-4 text-[#1E7A46]" /> : <Copy className="w-4 h-4" />}
+                <span>{waCopied ? (isRtl ? 'نُسخ' : 'Copied') : isRtl ? 'نسخ' : 'Copy'}</span>
+              </button>
+            </div>
+
+            <p className="text-[11px] text-[#6C808F] text-center">
+              {isRtl
+                ? 'عند اختيار واتساب، يبقى الطلب بانتظار تأكيد الصيدلية بعد إرسال الرسالة ولا يُعتمد تلقائياً.'
+                : 'WhatsApp orders remain pending pharmacy confirmation after sending the message.'}
+            </p>
+          </div>
         </div>
 
         {/* Summary */}

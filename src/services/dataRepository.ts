@@ -7,6 +7,7 @@ import {
   SEED_BANNERS,
   SEED_BRANDS,
   SEED_CATEGORIES,
+  SEED_GALLERY_ITEMS,
   SEED_HOME_SECTIONS,
   SEED_INQUIRIES,
   SEED_LOYALTY_TRANSACTIONS,
@@ -25,6 +26,7 @@ import {
   CustomerNotification,
   CustomerProfile,
   DataSourceConfig,
+  GalleryItem,
   HomeSectionConfig,
   LoyaltyConfig,
   LoyaltyTransaction,
@@ -47,6 +49,7 @@ export interface PersistedPharmacyState {
   promotions: Promotion[];
   offers: Offer[];
   banners: PromoBanner[];
+  gallery: GalleryItem[];
   homeSections: HomeSectionConfig[];
   orders: Order[];
   movements: StockMovement[];
@@ -78,6 +81,7 @@ const STORAGE_KEYS = {
   promotions: 'albasma_v2_promotions',
   offers: 'albasma_v1_offers',
   banners: 'albasma_v2_banners',
+  gallery: 'albasma_v2_gallery',
   homeSections: 'albasma_v2_home_sections',
   orders: 'albasma_v1_orders',
   movements: 'albasma_v1_movements',
@@ -171,6 +175,7 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       promotions: readJson<Promotion[]>(STORAGE_KEYS.promotions, SEED_PROMOTIONS),
       offers: readJson<Offer[]>(STORAGE_KEYS.offers, SEED_OFFERS),
       banners: readJson<PromoBanner[]>(STORAGE_KEYS.banners, SEED_BANNERS),
+      gallery: readJson<GalleryItem[]>(STORAGE_KEYS.gallery, SEED_GALLERY_ITEMS),
       homeSections: readJson<HomeSectionConfig[]>(STORAGE_KEYS.homeSections, SEED_HOME_SECTIONS),
       orders: readJson<Order[]>(STORAGE_KEYS.orders, SEED_ORDERS),
       movements: readJson<StockMovement[]>(STORAGE_KEYS.movements, SEED_MOVEMENTS),
@@ -200,6 +205,7 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       promotions: SEED_PROMOTIONS,
       offers: SEED_OFFERS,
       banners: SEED_BANNERS,
+      gallery: SEED_GALLERY_ITEMS,
       homeSections: SEED_HOME_SECTIONS,
       orders: SEED_ORDERS,
       movements: SEED_MOVEMENTS,
