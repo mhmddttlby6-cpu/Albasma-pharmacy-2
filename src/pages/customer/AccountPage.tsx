@@ -68,18 +68,18 @@ export function AccountPage() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'ملف عميل تجريبي محفوظ محلياً داخل متصفحك بدون كلمات مرور أو خادم حقيقي.'
-            : 'Demo local profile stored in your browser without passwords or real authentication.'}
+            ? 'ملف العميل وتفضيلات التسوق وسجل نقاط الولاء المحفوظ على هذا الجهاز.'
+            : 'Customer profile, shopping preferences, and loyalty balance saved on this device.'}
         </p>
       </div>
 
-      {/* Clear demo notice */}
-      <div className="p-3.5 rounded-xl bg-[#FDF4E6] text-[#7D4B10] text-xs flex items-start gap-2.5">
-        <ShieldAlert className="w-4 h-4 text-[#A66316] shrink-0 mt-0.5" />
+      {/* Privacy notice */}
+      <div className="p-3.5 rounded-xl bg-[#EDF5F9] text-[#284B63] text-xs flex items-start gap-2.5">
+        <ShieldAlert className="w-4 h-4 text-[#1D6F8A] shrink-0 mt-0.5" />
         <span>
           {isRtl
-            ? 'سجل الولاء والملف الشخصي محليان لهذه النسخة التجريبية فقط حتى يتم ربط النظام بخادم خلفي آمن ومشترك. لا يتم حفظ أي كلمات مرور أو بيانات صحية حساسة.'
-            : 'Loyalty history and profile are local to this demo until a secure backend is connected. No passwords or sensitive health records are stored.'}
+            ? 'يتم حفظ بيانات الملف وسجل الولاء محلياً في متصفحك. لا يتم حفظ أي كلمات مرور أو بيانات صحية حساسة.'
+            : 'Profile and loyalty history are stored locally in your browser. No passwords or sensitive health records are stored.'}
         </span>
       </div>
 
@@ -96,7 +96,7 @@ export function AccountPage() {
                     authTab === 'register' ? 'bg-white text-[#1D6F8A] shadow-sm' : 'text-[#536878]'
                   }`}
                 >
-                  {isRtl ? 'إنشاء ملف تجريبي' : 'Demo Register'}
+                  {isRtl ? 'إنشاء ملف عميل' : 'Create Profile'}
                 </button>
                 <button
                   type="button"
@@ -105,7 +105,7 @@ export function AccountPage() {
                     authTab === 'login' ? 'bg-white text-[#1D6F8A] shadow-sm' : 'text-[#536878]'
                   }`}
                 >
-                  {isRtl ? 'دخول برقم الهاتف' : 'Demo Login'}
+                  {isRtl ? 'دخول برقم الهاتف' : 'Phone Sign-In'}
                 </button>
               </div>
 
@@ -118,7 +118,7 @@ export function AccountPage() {
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="مثال: سارة محمد (تجريبي)"
+                      placeholder={isRtl ? 'أدخل اسمك الكامل' : 'Enter your full name'}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
                     />
                   </div>
@@ -158,15 +158,15 @@ export function AccountPage() {
                     type="submit"
                     className="btn-press w-full py-3 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
                   >
-                    {isRtl ? 'إنشاء ملف العميل التجريبي' : 'Create Demo Profile'}
+                    {isRtl ? 'إنشاء ملف العميل' : 'Create Profile'}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={handleLogin} className="space-y-4">
                   <p className="text-xs text-[#6C808F]">
                     {isRtl
-                      ? 'دخول تجريبي سريع برقم الهاتف بدون كلمة مرور.'
-                      : 'Quick demo phone sign-in (no password stored).'}
+                      ? 'دخول سريع برقم الهاتف بدون كلمة مرور.'
+                      : 'Quick sign-in with your phone number (no password stored).'}
                   </p>
                   <input
                     type="tel"
@@ -181,7 +181,7 @@ export function AccountPage() {
                     type="submit"
                     className="btn-press w-full py-3 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
                   >
-                    {isRtl ? 'متابعة الدخول التجريبي' : 'Sign In (Demo)'}
+                    {isRtl ? 'متابعة الدخول' : 'Sign In'}
                   </button>
                 </form>
               )}
@@ -331,23 +331,29 @@ export function AccountPage() {
             <h3 className="text-base font-bold text-[#1E3140] mb-3">
               {isRtl ? 'سجل حركات النقاط (محلي)' : 'Local Loyalty History'}
             </h3>
-            <div className="divide-y divide-[#EDF3F7] text-sm">
-              {loyaltyTransactions.slice(0, 8).map((tx) => (
-                <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-[#1E3140]">{tx.descriptionAr}</p>
-                    <p className="text-xs text-[#879AA8] tabular-nums">{tx.date}</p>
+            {loyaltyTransactions.length === 0 ? (
+              <p className="text-sm text-[#6C808F] py-3">
+                {isRtl ? 'لا توجد حركات نقاط مسجلة بعد.' : 'No loyalty transactions yet.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF3F7] text-sm">
+                {loyaltyTransactions.slice(0, 8).map((tx) => (
+                  <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="font-medium text-[#1E3140]">{tx.descriptionAr}</p>
+                      <p className="text-xs text-[#879AA8] tabular-nums">{tx.date}</p>
+                    </div>
+                    <span
+                      className={`font-bold tabular-nums shrink-0 ${
+                        tx.points >= 0 ? 'text-[#267E66]' : 'text-[#9E424F]'
+                      }`}
+                    >
+                      {tx.points >= 0 ? `+${tx.points}` : tx.points}
+                    </span>
                   </div>
-                  <span
-                    className={`font-bold tabular-nums shrink-0 ${
-                      tx.points >= 0 ? 'text-[#267E66]' : 'text-[#9E424F]'
-                    }`}
-                  >
-                    {tx.points >= 0 ? `+${tx.points}` : tx.points}
-                  </span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

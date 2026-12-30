@@ -4,20 +4,7 @@ import {
   DEFAULT_MEN_THEME,
   DEFAULT_SETTINGS,
   DEFAULT_WOMEN_THEME,
-  SEED_BANNERS,
-  SEED_BRANDS,
-  SEED_CATEGORIES,
-  SEED_GALLERY_ITEMS,
   SEED_HOME_SECTIONS,
-  SEED_INQUIRIES,
-  SEED_LOYALTY_TRANSACTIONS,
-  SEED_MOVEMENTS,
-  SEED_NOTIFICATIONS,
-  SEED_OFFERS,
-  SEED_ORDERS,
-  SEED_PRODUCTS,
-  SEED_PROMOTIONS,
-  SEED_REQUESTS,
 } from '../data/seedData';
 import {
   Brand,
@@ -40,6 +27,7 @@ import {
   Promotion,
   ShoppingMode,
   StockMovement,
+  TopNavItemConfig,
 } from '../types/pharmacy';
 
 export interface PersistedPharmacyState {
@@ -51,6 +39,7 @@ export interface PersistedPharmacyState {
   banners: PromoBanner[];
   gallery: GalleryItem[];
   homeSections: HomeSectionConfig[];
+  topNavItems: TopNavItemConfig[];
   orders: Order[];
   movements: StockMovement[];
   requests: MedicineRequest[];
@@ -83,6 +72,7 @@ const STORAGE_KEYS = {
   banners: 'albasma_v2_banners',
   gallery: 'albasma_v2_gallery',
   homeSections: 'albasma_v2_home_sections',
+  topNavItems: 'albasma_v2_top_nav',
   orders: 'albasma_v1_orders',
   movements: 'albasma_v1_movements',
   requests: 'albasma_v1_requests',
@@ -169,21 +159,22 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       ...readJson<Partial<CustomerProfile>>(STORAGE_KEYS.customerProfile, {}),
     };
     return {
-      products: readJson<Product[]>(STORAGE_KEYS.products, SEED_PRODUCTS),
-      categories: readJson<Category[]>(STORAGE_KEYS.categories, SEED_CATEGORIES),
-      brands: readJson<Brand[]>(STORAGE_KEYS.brands, SEED_BRANDS),
-      promotions: readJson<Promotion[]>(STORAGE_KEYS.promotions, SEED_PROMOTIONS),
-      offers: readJson<Offer[]>(STORAGE_KEYS.offers, SEED_OFFERS),
-      banners: readJson<PromoBanner[]>(STORAGE_KEYS.banners, SEED_BANNERS),
-      gallery: readJson<GalleryItem[]>(STORAGE_KEYS.gallery, SEED_GALLERY_ITEMS),
+      products: readJson<Product[]>(STORAGE_KEYS.products, []),
+      categories: readJson<Category[]>(STORAGE_KEYS.categories, []),
+      brands: readJson<Brand[]>(STORAGE_KEYS.brands, []),
+      promotions: readJson<Promotion[]>(STORAGE_KEYS.promotions, []),
+      offers: readJson<Offer[]>(STORAGE_KEYS.offers, []),
+      banners: readJson<PromoBanner[]>(STORAGE_KEYS.banners, []),
+      gallery: readJson<GalleryItem[]>(STORAGE_KEYS.gallery, []),
       homeSections: readJson<HomeSectionConfig[]>(STORAGE_KEYS.homeSections, SEED_HOME_SECTIONS),
-      orders: readJson<Order[]>(STORAGE_KEYS.orders, SEED_ORDERS),
-      movements: readJson<StockMovement[]>(STORAGE_KEYS.movements, SEED_MOVEMENTS),
-      requests: readJson<MedicineRequest[]>(STORAGE_KEYS.requests, SEED_REQUESTS),
-      inquiries: readJson<ProductInquiry[]>(STORAGE_KEYS.inquiries, SEED_INQUIRIES),
-      notifications: readJson<CustomerNotification[]>(STORAGE_KEYS.notifications, SEED_NOTIFICATIONS),
+      topNavItems: readJson<TopNavItemConfig[]>(STORAGE_KEYS.topNavItems, []),
+      orders: readJson<Order[]>(STORAGE_KEYS.orders, []),
+      movements: readJson<StockMovement[]>(STORAGE_KEYS.movements, []),
+      requests: readJson<MedicineRequest[]>(STORAGE_KEYS.requests, []),
+      inquiries: readJson<ProductInquiry[]>(STORAGE_KEYS.inquiries, []),
+      notifications: readJson<CustomerNotification[]>(STORAGE_KEYS.notifications, []),
       loyaltyConfig: mergedLoyalty,
-      loyaltyTransactions: readJson<LoyaltyTransaction[]>(STORAGE_KEYS.loyaltyTransactions, SEED_LOYALTY_TRANSACTIONS),
+      loyaltyTransactions: readJson<LoyaltyTransaction[]>(STORAGE_KEYS.loyaltyTransactions, []),
       customerProfile: mergedProfile,
       recentlyViewed: readJson<string[]>(STORAGE_KEYS.recentlyViewed, []),
       settings: mergedSettings,
@@ -199,21 +190,22 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
 
   restoreDefaults(): PersistedPharmacyState {
     const fresh: PersistedPharmacyState = {
-      products: SEED_PRODUCTS,
-      categories: SEED_CATEGORIES,
-      brands: SEED_BRANDS,
-      promotions: SEED_PROMOTIONS,
-      offers: SEED_OFFERS,
-      banners: SEED_BANNERS,
-      gallery: SEED_GALLERY_ITEMS,
+      products: [],
+      categories: [],
+      brands: [],
+      promotions: [],
+      offers: [],
+      banners: [],
+      gallery: [],
       homeSections: SEED_HOME_SECTIONS,
-      orders: SEED_ORDERS,
-      movements: SEED_MOVEMENTS,
-      requests: SEED_REQUESTS,
-      inquiries: SEED_INQUIRIES,
-      notifications: SEED_NOTIFICATIONS,
+      topNavItems: [],
+      orders: [],
+      movements: [],
+      requests: [],
+      inquiries: [],
+      notifications: [],
       loyaltyConfig: DEFAULT_LOYALTY_CONFIG,
-      loyaltyTransactions: SEED_LOYALTY_TRANSACTIONS,
+      loyaltyTransactions: [],
       customerProfile: DEFAULT_CUSTOMER_PROFILE,
       recentlyViewed: [],
       settings: DEFAULT_SETTINGS,

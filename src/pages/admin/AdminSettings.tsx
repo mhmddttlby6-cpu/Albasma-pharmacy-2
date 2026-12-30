@@ -580,16 +580,16 @@ export function AdminSettings() {
         </div>
       </div>
 
-      {/* Restore sample data */}
+      {/* Reset local data */}
       <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-[#1E3140]">
-            {isRtl ? 'استعادة البيانات التجريبية الافتراضية' : 'Restore Sample Data'}
+            {isRtl ? 'إعادة ضبط البيانات المحلية' : 'Reset Local Data'}
           </h2>
           <p className="text-xs text-[#6C808F] mt-1">
             {isRtl
-              ? 'يعيد هذا الإجراء المنتجات، الأقسام، العلامات، العروض، البانرات، الطلبات، والإعدادات إلى حالتها الأولية التجريبية.'
-              : 'Resets local catalog, categories, brands, promotions, banners, orders, and settings back to defaults.'}
+              ? 'يمسح هذا الإجراء البيانات المخزنة محلياً في هذا المتصفح ويعيد الإعدادات إلى حالتها الافتراضية دون التأثير على Google Sheets.'
+              : 'Clears locally cached browser data and resets defaults without affecting Google Sheets.'}
           </p>
         </div>
         <button
@@ -598,15 +598,15 @@ export function AdminSettings() {
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#FBEFF1] hover:bg-[#F4DDE1] text-[#9E424F] text-sm font-semibold whitespace-nowrap btn-press"
         >
           <RotateCcw className="w-4 h-4" />
-          <span>{isRtl ? 'استعادة البيانات' : 'Restore Defaults'}</span>
+          <span>{isRtl ? 'إعادة الضبط' : 'Reset Local Data'}</span>
         </button>
       </div>
 
       <ConfirmModal
         open={confirmReset}
-        title="استعادة البيانات التجريبية؟"
-        message="سيتم استبدال جميع التعديلات والطلبات المحفوظة في متصفحك بالبيانات التجريبية الافتراضية."
-        confirmLabel="نعم، استعادة"
+        title="إعادة ضبط البيانات المحلية؟"
+        message="سيتم مسح البيانات المحلية المحفوظة في هذا المتصفح وإعادة الإعدادات إلى حالتها الافتراضية الفارغة."
+        confirmLabel="نعم، إعادة الضبط"
         danger
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => {

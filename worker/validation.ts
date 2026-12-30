@@ -626,3 +626,93 @@ export function validateMediaUploadPayload(input: unknown): {
 
   return out;
 }
+
+const MAX_ORDER_ITEMS = 50;
+const MAX_QTY_PER_ITEM = 99;
+
+export interface ValidatedPublicOrderPayload {
+  idempotencyKey: string;
+  customerName: string;
+  phone: string;
+  deliveryMethod: 'delivery' | 'pickup';
+  address: string;
+  notes: string;
+  items: Array<{ productId: string; quantity: number }>;
+}
+
+/**
+ * Validates public checkout submissions strictly.
+ * Intentionally ignores any client-submitted prices, totals, discounts, delivery fees, or status;
+ * Apps Script recalculates all monetary values from trusted Google Sheets data.
+ */
+export function validatePublicOrderPayload(input: unknown): ValidatedPublicOrderPayload {
+  const obj = asRecord(input);
+  const idempotencyKey = requireSafeId(obj.idempotencyKey, 'idempotencyKey', 80);
+  const customerName = requireText(obj.customerName, 'customerName', 120);
+  if (customerName.length < 2) {
+    throw new ValidationError('customerName', 'Customer name must be at least 2 characters.');
+  }
+
+  const rawPhone = typeof obj.phone === 'string' || typeof obj.phone === 'number' ? String(obj.phone).trim() : '';
+  if (!rawPhone || rawPhone.length > 30) {
+    throw new ValidationError('phone', 'Please provide a valid phone number.');
+  }
+  const phoneDigits = rawPhone.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
+  if (!/^\d+$/.test(phoneDigits) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+    throw new ValidationError('phone', 'Phone number must contain between 7 and 15 digits.');
+  }
+
+  const deliveryMethodRaw = typeof obj.deliveryMethod === 'string' ? obj.deliveryMethod.trim().toLowerCase() : '';
+  if (deliveryMethodRaw !== 'delivery' && deliveryMethodRaw !== 'pickup') {
+    throw new ValidationError('deliveryMethod', 'Delivery method must be "delivery" or "pickup".');
+  }
+
+  let address = '';
+  if (deliveryMethodRaw === 'delivery') {
+    address = requireText(obj.address, 'address', 300);
+    if (address.length < 5) {
+      throw new ValidationError('address', 'Delivery address must be at least 5 characters.');
+    }
+  } else {
+    address = optionalText(obj.address, 'address', 300) ?? '';
+  }
+
+  const notes = optionalText(obj.notes, 'notes', 500) ?? '';
+
+  if (!Array.isArray(obj.items) || obj.items.length === 0) {
+    throw new ValidationError('items', 'Order must contain at least one item.');
+  }
+  if (obj.items.length > MAX_ORDER_ITEMS) {
+    throw new ValidationError('items', `Order cannot exceed ${MAX_ORDER_ITEMS} items.`);
+  }
+
+  const qtyByProduct = new Map<string, number>();
+  obj.items.forEach((rawItem, idx) => {
+    const item = asRecord(rawItem, `items[${idx}]`);
+    const productId = requireSafeId(item.productId, `items[${idx}].productId`, 120);
+    const quantity = requireNonNegativeInteger(item.quantity, `items[${idx}].quantity`);
+    if (quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
+      throw new ValidationError(`items[${idx}].quantity`, `Quantity must be between 1 and ${MAX_QTY_PER_ITEM}.`);
+    }
+    const nextQty = (qtyByProduct.get(productId) || 0) + quantity;
+    if (nextQty > MAX_QTY_PER_ITEM) {
+      throw new ValidationError(
+        `items[${idx}].quantity`,
+        `Combined quantity for a single product cannot exceed ${MAX_QTY_PER_ITEM}.`,
+      );
+    }
+    qtyByProduct.set(productId, nextQty);
+  });
+
+  const items = Array.from(qtyByProduct.entries()).map(([productId, quantity]) => ({ productId, quantity }));
+
+  return {
+    idempotencyKey,
+    customerName,
+    phone: rawPhone,
+    deliveryMethod: deliveryMethodRaw,
+    address,
+    notes,
+    items,
+  };
+}

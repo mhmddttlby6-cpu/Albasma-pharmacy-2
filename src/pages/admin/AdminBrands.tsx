@@ -5,16 +5,24 @@ import {Brand} from '../../types/pharmacy';
 import {ConfirmModal} from '../../components/Shared';
 
 export function AdminBrands() {
-  const {locale, brands, products, saveBrand, deleteBrand, notify} = usePharmacy();
+  const {locale, brands, products, adminAuth, mediaAssets, uploadMediaAsset, saveBrand, deleteBrand, notify} =
+    usePharmacy();
   const isRtl = locale === 'ar';
 
   const [editing, setEditing] = useState<Brand | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Brand | null>(null);
 
-  const countProducts = (brand: Brand) =>
-    products.filter(
-      (p) => p.brandId === brand.id || p.brand.toLowerCase() === brand.name.toLowerCase(),
-    ).length;
+  const countProducts = (brand: Brand) => {
+    const enName = brand.name.trim().toLowerCase();
+    const arName = (brand.nameAr || '').trim().toLowerCase();
+    return products.filter((p) => {
+      if (p.brandId && p.brandId === brand.id) return true;
+      const pBrand = (p.brand || '').trim().toLowerCase();
+      if (!pBrand) return false;
+      return (enName && pBrand === enName) || (arName && pBrand === arName);
+    }).length;
+  };
 
   const openNew = () => {
     setEditing({
@@ -29,14 +37,31 @@ export function AdminBrands() {
     });
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editing) return;
+
+    if (adminAuth.status === 'authenticated') {
+      setUploadingImage(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'banner',
+        entityId: `brand-img-${editing.id}`,
+        sortOrder: 0,
+      });
+      setUploadingImage(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => (prev ? {...prev, logo: uploaded.imageUrl} : null));
+      }
+      return;
+    }
+
     if (file.size > 350 * 1024) {
       notify(
         isRtl
-          ? 'حجم الشعار كبير للتخزين المحلي. اختر صورة أصغر من 350 كيلوبايت.'
-          : 'Logo file too large for localStorage (max 350KB).',
+          ? 'حجم الصورة كبير للتخزين المحلي. اختر صورة أصغر من 350 كيلوبايت أو سجّل الدخول للرفع إلى Drive.'
+          : 'Image file too large for localStorage (max 350KB).',
         'warning',
       );
       return;
@@ -45,8 +70,8 @@ export function AdminBrands() {
     reader.onerror = () => {
       notify(
         isRtl
-          ? 'تعذّرت قراءة شعار العلامة التجارية. تأكد من أن الملف صورة صالحة.'
-          : 'Failed to read brand logo file.',
+          ? 'تعذّرت قراءة صورة العلامة التجارية. تأكد من أن الملف صورة صالحة.'
+          : 'Failed to read brand image file.',
         'warning',
       );
     };
@@ -108,29 +133,38 @@ export function AdminBrands() {
                 brand.active ? 'border-[#DCE7EE]' : 'border-[#E6EDF2] opacity-75'
               }`}
             >
-              <div className="flex items-start gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#F7FAFC] border border-[#DCE7EE] flex items-center justify-center overflow-hidden shrink-0">
+              <div className="space-y-2.5">
+                <div className="relative aspect-[16/9] w-full rounded-xl overflow-hidden bg-gradient-to-br from-[#EAF3F8] to-[#DCEBF2] border border-[#DCE7EE]">
                   {brand.logo ? (
-                    <img src={brand.logo} alt={brand.name} className="w-full h-full object-contain p-1" />
+                    <img
+                      src={brand.logo}
+                      alt={brand.nameAr || brand.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
-                    <span className="text-sm font-bold text-[#1D6F8A]">
-                      {(brand.name || brand.nameAr).slice(0, 2).toUpperCase()}
-                    </span>
+                    <div className="w-full h-full flex items-center justify-center">
+                      <span className="text-lg font-extrabold text-[#1D6F8A]/50 tracking-tight">
+                        {(brand.name || brand.nameAr).slice(0, 12)}
+                      </span>
+                    </div>
                   )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <h2 className="font-bold text-[#1E3140] truncate">{brand.nameAr}</h2>
-                    {brand.featured && (
-                      <Star className="w-3.5 h-3.5 text-[#D18B28] fill-[#D18B28] shrink-0" />
-                    )}
+                  <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-[#0F2433]/55 backdrop-blur-[4px] border-t border-white/15 flex items-end justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h2 className="text-sm font-extrabold text-white truncate drop-shadow-xs">{brand.nameAr}</h2>
+                        {brand.featured && (
+                          <Star className="w-3.5 h-3.5 text-[#F6C564] fill-[#F6C564] shrink-0" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-white/85 truncate" dir="ltr">
+                        {brand.name}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-bold text-white bg-white/15 px-2 py-0.5 rounded-md tabular-nums shrink-0">
+                      {count} {isRtl ? 'منتج' : 'items'}
+                    </span>
                   </div>
-                  <p className="text-xs text-[#6C808F] truncate" dir="ltr">
-                    {brand.name}
-                  </p>
-                  <p className="text-[11px] text-[#536878] mt-1 tabular-nums">
-                    {count} {isRtl ? 'منتج مرتبط' : 'linked products'}
-                  </p>
                 </div>
               </div>
 
@@ -237,30 +271,110 @@ export function AdminBrands() {
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-[#354B5C]">شعار العلامة التجارية</label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] cursor-pointer hover:underline">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-semibold text-[#354B5C]">صورة العلامة التجارية</label>
+                  <label
+                    className={`inline-flex items-center gap-1.5 text-xs font-medium text-[#1D6F8A] hover:underline ${
+                      uploadingImage ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>رفع شعار محلي</span>
-                    <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                    <span>
+                      {uploadingImage
+                        ? isRtl
+                          ? 'جاري الرفع إلى Drive...'
+                          : 'Uploading...'
+                        : adminAuth.status === 'authenticated'
+                        ? isRtl
+                          ? 'رفع صورة إلى Google Drive'
+                          : 'Upload to Google Drive'
+                        : isRtl
+                        ? 'رفع صورة محلية'
+                        : 'Upload local image'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={uploadingImage}
+                      onChange={(e) => void handleLogoUpload(e)}
+                      className="hidden"
+                    />
                   </label>
                 </div>
-                {editing.logo ? (
-                  <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#F7FAFC] border border-[#DCE7EE]">
-                    <img src={editing.logo} alt="logo" className="w-12 h-12 object-contain bg-white rounded-lg border border-[#DCE7EE] p-1" />
+
+                {/* Live card overlay preview */}
+                <div className="relative aspect-[16/9] w-full rounded-xl overflow-hidden bg-gradient-to-br from-[#EAF3F8] to-[#DCEBF2] border border-[#DCE7EE]">
+                  {editing.logo ? (
+                    <img
+                      src={editing.logo}
+                      alt={editing.nameAr || editing.name || 'معاينة'}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-xs text-[#6C808F] px-4 text-center">
+                      {isRtl
+                        ? 'ستظهر صورة العلامة التجارية هنا مع اسمها فوق الصورة.'
+                        : 'Brand image preview with overlaid name.'}
+                    </div>
+                  )}
+                  <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-[#0F2433]/55 backdrop-blur-[4px] border-t border-white/15">
+                    <span className="block text-sm font-extrabold text-white truncate drop-shadow-xs">
+                      {editing.nameAr || editing.name || (isRtl ? 'اسم العلامة' : 'Brand Name')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={editing.logo && !editing.logo.startsWith('data:') ? editing.logo : ''}
+                    onChange={(e) => setEditing({...editing, logo: e.target.value})}
+                    placeholder="https://example.com/brand-cover.jpg"
+                    className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
+                  />
+                  {editing.logo && (
                     <button
                       type="button"
                       onClick={() => setEditing({...editing, logo: ''})}
-                      className="text-xs text-[#9E424F] hover:underline"
+                      className="px-2.5 py-2 rounded-lg border border-[#F0D5DA] text-xs text-[#9E424F] hover:bg-[#FBEFF1] shrink-0"
                     >
-                      إزالة الشعار
+                      إزالة
                     </button>
+                  )}
+                </div>
+
+                {/* Pick from existing Google Drive media library */}
+                {mediaAssets.filter((m) => m.imageUrl).length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-[#6C808F]">
+                      {isRtl ? 'أو اختر من مكتبة الصور المرفوعة:' : 'Or pick from uploaded media:'}
+                    </p>
+                    <div className="grid grid-cols-5 gap-1.5 max-h-24 overflow-y-auto p-1 rounded-lg bg-[#F7FAFC] border border-[#E6EDF2]">
+                      {mediaAssets
+                        .filter((m) => m.imageUrl)
+                        .slice(0, 20)
+                        .map((asset) => (
+                          <button
+                            key={asset.id}
+                            type="button"
+                            onClick={() => setEditing({...editing, logo: asset.imageUrl})}
+                            className={`aspect-[4/3] rounded-md overflow-hidden border-2 ${
+                              editing.logo === asset.imageUrl ? 'border-[#1D6F8A]' : 'border-transparent'
+                            }`}
+                          >
+                            <img
+                              src={asset.imageUrl}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                    </div>
                   </div>
-                ) : (
-                  <p className="text-xs text-[#879AA8] bg-[#F7FAFC] p-3 rounded-xl border border-dashed border-[#C3D5E0]">
-                    سيظهر رمز نصي أنيق تلقائياً حتى يتم رفع صورة شعار.
-                  </p>
                 )}
               </div>
 

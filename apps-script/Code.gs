@@ -104,6 +104,7 @@ var PUBLIC_SETTING_KEYS = {
   womenPromoSubtitleAr: true,
   whatsapp: true,
   galleryItems: true,
+  promotionsConfig: true,
 };
 
 /**
@@ -175,6 +176,7 @@ var MAX_MEDIA_BYTES = 2 * 1024 * 1024; // 2 MB decoded binary image max
 var MAX_STOCK_DELTA = 100000;
 var MAX_SETTING_VALUE_LENGTH = 45000;
 var LOCK_TIMEOUT_MS = 15000;
+var ORDER_LOCK_TIMEOUT_MS = 8000; // Must stay strictly below Worker POST /api/orders timeout (25000ms)
 
 /* ============================================================================
  * Public Read-Only Entry Point: doGet(e)
@@ -486,7 +488,7 @@ function doPost(e) {
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for settings.');
     }
 
-    // --- Orders & OrderItems (admin read-only in Phase 1; creation deferred) ---
+    // --- Orders & OrderItems (admin list; public order creation via validated Worker POST; status update deferred to Phase 2) ---
     if (section === 'orders') {
       if (op === 'list') {
         var ordSheet = requireSheet_(ss, SHEET_NAMES.ORDERS);
@@ -499,8 +501,14 @@ function doPost(e) {
           data: allOrders,
         });
       }
-      if (op === 'create' || op === 'updateStatus') {
-        return errorResponse('NOT_IMPLEMENTED', 'Order write operations are deferred to a later approved phase.');
+      if (op === 'create') {
+        return withWriteLock_(function () {
+          var createdOrder = createOrder_(ss, payload);
+          return jsonResponse({ ok: true, section: 'orders', op: 'create', data: createdOrder });
+        }, ORDER_LOCK_TIMEOUT_MS);
+      }
+      if (op === 'updateStatus') {
+        return errorResponse('NOT_IMPLEMENTED', 'Order status updates are deferred to Phase 2.');
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for orders.');
     }
@@ -1066,6 +1074,874 @@ function upsertSetting_(ss, payload) {
   return { key: key, updated: true };
 }
 
+function parseOrderPromotionsConfig_(rawValue) {
+  if (rawValue === null || rawValue === undefined) return [];
+  var parsed = rawValue;
+  if (typeof rawValue === 'string') {
+    var trimmed = rawValue.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (ignore) {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  var allowedTypes = {
+    product_discount: true,
+    category_discount: true,
+    brand_discount: true,
+    group_discount: true,
+    buy_x_get_y_free: true,
+    buy_x_get_discount: true,
+    multi_unit: true,
+    bundle: true,
+    min_order_discount: true,
+    free_delivery: true,
+  };
+  var out = [];
+  for (var i = 0; i < parsed.length && out.length < 100; i++) {
+    var p = parsed[i];
+    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+    var type = String(p.type || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(allowedTypes, type)) continue;
+    var discountType = String(p.discountType || 'percent').trim() === 'fixed' ? 'fixed' : 'percent';
+    var discountValue = Number(p.discountValue);
+    if (!isFinite(discountValue) || discountValue < 0) discountValue = 0;
+    if (discountType === 'percent' && discountValue > 100) discountValue = 100;
+    var maxDiscount = p.maxDiscount !== undefined && p.maxDiscount !== null && Number(p.maxDiscount) > 0
+      ? Number(p.maxDiscount)
+      : undefined;
+    var minOrderValue = p.minOrderValue !== undefined && p.minOrderValue !== null && Number(p.minOrderValue) > 0
+      ? Number(p.minOrderValue)
+      : undefined;
+    var minQty = p.minQty !== undefined && p.minQty !== null && Number(p.minQty) > 0
+      ? Math.floor(Number(p.minQty))
+      : undefined;
+    var freeQty = p.freeQty !== undefined && p.freeQty !== null && Number(p.freeQty) > 0
+      ? Math.floor(Number(p.freeQty))
+      : undefined;
+    var bundlePrice = p.bundlePrice !== undefined && p.bundlePrice !== null && Number(p.bundlePrice) > 0
+      ? Number(p.bundlePrice)
+      : undefined;
+    out.push({
+      id: String(p.id || ('promo-' + i)).trim(),
+      nameAr: String(p.nameAr || p.titleAr || p.name || '').trim(),
+      type: type,
+      discountType: discountType,
+      discountValue: discountValue,
+      maxDiscount: maxDiscount,
+      minOrderValue: minOrderValue,
+      minQty: minQty,
+      freeQty: freeQty,
+      bundlePrice: bundlePrice,
+      priority: isFinite(Number(p.priority)) ? Number(p.priority) : 0,
+      active: isActiveFlag_(p.active !== undefined ? p.active : true),
+      startDate: p.startDate ? String(p.startDate).trim() : '',
+      endDate: p.endDate ? String(p.endDate).trim() : '',
+      productIds: Array.isArray(p.productIds) ? p.productIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean) : [],
+      categoryIds: Array.isArray(p.categoryIds) ? p.categoryIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean) : [],
+      brandIds: Array.isArray(p.brandIds) ? p.brandIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean) : [],
+    });
+  }
+  return out;
+}
+
+function readOrderPricingSettings_(ss) {
+  var defaults = {
+    deliveryFee: 0,
+    freeDeliveryThreshold: 100, // Matches promotionsEngine.ts default when unset or 0
+    minOrderDiscountThreshold: 0,
+    minOrderDiscountPercent: 0,
+    promotions: [],
+  };
+  var sheet = ss.getSheetByName(SHEET_NAMES.SETTINGS);
+  if (!sheet) return defaults;
+  var rows = sheetToObjects(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    var k = String(rows[i].key || '').trim();
+    if (k === 'promotionsConfig') {
+      defaults.promotions = parseOrderPromotionsConfig_(rows[i].value);
+      continue;
+    }
+    if (
+      k !== 'deliveryFee' &&
+      k !== 'freeDeliveryThreshold' &&
+      k !== 'minOrderDiscountThreshold' &&
+      k !== 'minOrderDiscountPercent'
+    ) {
+      continue;
+    }
+    var n = Number(rows[i].value);
+    if (!isFinite(n) || n < 0) continue;
+    if (k === 'minOrderDiscountPercent') {
+      defaults[k] = Math.min(100, Number(n.toFixed(2)));
+    } else if (k === 'freeDeliveryThreshold') {
+      defaults[k] = n > 0 ? Number(n.toFixed(2)) : 100;
+    } else {
+      defaults[k] = Number(n.toFixed(2));
+    }
+  }
+  return defaults;
+}
+
+function offersToOrderPromotions_(offerRows) {
+  var out = [];
+  if (!Array.isArray(offerRows)) return out;
+  for (var i = 0; i < offerRows.length; i++) {
+    var row = offerRows[i];
+    if (!row || !isActiveFlag_(row.active)) continue;
+    var pct = Number(row.discountPercent);
+    if (!isFinite(pct) || pct <= 0) continue;
+    if (pct > 100) pct = 100;
+    var rawProdIds = row.productIds;
+    var productIds = [];
+    if (Array.isArray(rawProdIds)) {
+      productIds = rawProdIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+    } else if (rawProdIds !== undefined && rawProdIds !== null && String(rawProdIds).trim()) {
+      productIds = String(rawProdIds).split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+    var catId = String(row.categoryId || '').trim();
+    var categoryIds = catId ? [catId] : [];
+    if (productIds.length === 0 && categoryIds.length === 0) continue;
+    out.push({
+      id: 'offer-' + String(row.id || i).trim(),
+      nameAr: String(row.titleAr || row.title || 'عرض خاص').trim(),
+      type: productIds.length > 0 ? 'group_discount' : 'category_discount',
+      discountType: 'percent',
+      discountValue: pct,
+      priority: -1,
+      active: true,
+      startDate: row.startDate ? String(row.startDate).trim() : '',
+      endDate: row.endDate ? String(row.endDate).trim() : '',
+      productIds: productIds,
+      categoryIds: categoryIds,
+      brandIds: [],
+    });
+  }
+  return out;
+}
+
+function isOrderPromoActive_(promo, now) {
+  if (!promo || !promo.active) return false;
+  var today = new Date(now ? now.getTime() : Date.now());
+  today.setHours(0, 0, 0, 0);
+  if (promo.startDate) {
+    var start = new Date(promo.startDate);
+    if (!isNaN(start.getTime())) {
+      start.setHours(0, 0, 0, 0);
+      if (today < start) return false;
+    }
+  }
+  if (promo.endDate) {
+    var end = new Date(promo.endDate);
+    if (!isNaN(end.getTime())) {
+      end.setHours(23, 59, 59, 999);
+      if (today > end) return false;
+    }
+  }
+  return true;
+}
+
+function orderProductMatchesPromo_(product, promo) {
+  var pIds = promo.productIds || [];
+  var cIds = promo.categoryIds || [];
+  var bIds = promo.brandIds || [];
+  var hasProductMatch = pIds.indexOf(product.id) !== -1;
+  var prodCategory = String(product.categoryId || product.category || '').trim();
+  var extraCats = Array.isArray(product.extraCategoryIds) ? product.extraCategoryIds : [];
+  var hasCatMatch = false;
+  for (var ci = 0; ci < cIds.length; ci++) {
+    if (cIds[ci] === prodCategory || extraCats.indexOf(cIds[ci]) !== -1) {
+      hasCatMatch = true;
+      break;
+    }
+  }
+  var prodBrand = String(product.brand || '').trim().toLowerCase();
+  var prodBrandId = String(product.brandId || '').trim();
+  var hasBrandMatch = false;
+  for (var bi = 0; bi < bIds.length; bi++) {
+    var bid = String(bIds[bi] || '');
+    if ((prodBrandId && bid === prodBrandId) || (prodBrand && bid.toLowerCase() === prodBrand)) {
+      hasBrandMatch = true;
+      break;
+    }
+  }
+  switch (promo.type) {
+    case 'product_discount':
+    case 'group_discount':
+    case 'bundle':
+    case 'buy_x_get_y_free':
+    case 'buy_x_get_discount':
+    case 'multi_unit':
+      return Boolean(hasProductMatch || hasCatMatch || hasBrandMatch);
+    case 'category_discount':
+      return Boolean(hasCatMatch);
+    case 'brand_discount':
+      return Boolean(hasBrandMatch);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Mirrors src/utils/promotionsEngine.ts calculateSmartCart() for all
+ * server-verifiable promotion types (unit discounts, BOGO, multi-unit,
+ * bundles, minimum-order discount, and free-delivery threshold).
+ * Customer-specific local-only discounts (repeat_purchase, loyalty_offer,
+ * loyalty point redemption) are intentionally NOT trusted from the browser.
+ */
+function calculateOrderPricingServer_(input) {
+  var items = input.items || [];
+  var promotions = input.promotions || [];
+  var pricing = input.pricing || {
+    deliveryFee: 0,
+    freeDeliveryThreshold: 100,
+    minOrderDiscountThreshold: 0,
+    minOrderDiscountPercent: 0,
+  };
+  var deliveryMethod = input.deliveryMethod === 'pickup' ? 'pickup' : 'delivery';
+  var now = input.now || new Date();
+
+  var activePromos = promotions
+    .filter(function (p) { return isOrderPromoActive_(p, now); })
+    .sort(function (a, b) { return (Number(b.priority) || 0) - (Number(a.priority) || 0); });
+
+  var appliedPromotions = [];
+  var resolvedLines = [];
+  var originalSubtotal = 0;
+  var itemsSubtotal = 0;
+
+  for (var i = 0; i < items.length; i++) {
+    var entry = items[i];
+    var product = entry.product;
+    var qty = entry.quantity;
+    var originalPrice = Number(product.price);
+    var bestFinal = originalPrice;
+    var appliedPromo = null;
+
+    for (var up = 0; up < activePromos.length; up++) {
+      var uPromo = activePromos[up];
+      if (
+        uPromo.type !== 'product_discount' &&
+        uPromo.type !== 'category_discount' &&
+        uPromo.type !== 'brand_discount' &&
+        uPromo.type !== 'group_discount'
+      ) {
+        continue;
+      }
+      if (!orderProductMatchesPromo_(product, uPromo)) continue;
+      var rawDisc = uPromo.discountType === 'percent'
+        ? (originalPrice * uPromo.discountValue) / 100
+        : uPromo.discountValue;
+      var cappedDisc = uPromo.maxDiscount ? Math.min(rawDisc, uPromo.maxDiscount) : rawDisc;
+      var candidate = Math.max(0, Number((originalPrice - cappedDisc).toFixed(2)));
+      if (candidate < originalPrice) {
+        bestFinal = candidate;
+        appliedPromo = uPromo;
+        break;
+      }
+    }
+
+    var lineFinal = Number((bestFinal * qty).toFixed(2));
+    var qtyPromoApplied = false;
+
+    for (var qp = 0; qp < activePromos.length; qp++) {
+      var qPromo = activePromos[qp];
+      if (!orderProductMatchesPromo_(product, qPromo)) continue;
+      if (qPromo.type === 'buy_x_get_y_free' && qPromo.minQty && qPromo.freeQty) {
+        var groupSize = qPromo.minQty + qPromo.freeQty;
+        var groups = Math.floor(qty / groupSize);
+        if (groups > 0) {
+          var freeUnits = groups * qPromo.freeQty;
+          var candidateTotal = Math.max(0, Number(((qty - freeUnits) * originalPrice).toFixed(2)));
+          if (candidateTotal < lineFinal) {
+            lineFinal = candidateTotal;
+            qtyPromoApplied = true;
+            appliedPromotions.push({
+              id: qPromo.id,
+              nameAr: qPromo.nameAr,
+              savings: Number((originalPrice * qty - candidateTotal).toFixed(2)),
+              type: qPromo.type,
+            });
+          }
+          break;
+        }
+      } else if (
+        (qPromo.type === 'buy_x_get_discount' || qPromo.type === 'multi_unit') &&
+        qPromo.minQty &&
+        qty >= qPromo.minQty
+      ) {
+        var baseTotal = originalPrice * qty;
+        var rawQDisc = qPromo.discountType === 'percent'
+          ? (baseTotal * qPromo.discountValue) / 100
+          : qPromo.discountValue;
+        var cappedQDisc = qPromo.maxDiscount ? Math.min(rawQDisc, qPromo.maxDiscount) : rawQDisc;
+        var candidateQTotal = Math.max(0, Number((baseTotal - cappedQDisc).toFixed(2)));
+        if (candidateQTotal < lineFinal) {
+          lineFinal = candidateQTotal;
+          qtyPromoApplied = true;
+          appliedPromotions.push({
+            id: qPromo.id,
+            nameAr: qPromo.nameAr,
+            savings: Number((baseTotal - candidateQTotal).toFixed(2)),
+            type: qPromo.type,
+          });
+        }
+        break;
+      }
+    }
+
+    var lineOriginal = Number((originalPrice * qty).toFixed(2));
+    var lineSavings = Math.max(0, Number((lineOriginal - lineFinal).toFixed(2)));
+    if (!qtyPromoApplied && lineSavings > 0 && appliedPromo) {
+      var existsPromo = false;
+      for (var ep = 0; ep < appliedPromotions.length; ep++) {
+        if (appliedPromotions[ep].id === appliedPromo.id) {
+          existsPromo = true;
+          break;
+        }
+      }
+      if (!existsPromo) {
+        appliedPromotions.push({
+          id: appliedPromo.id,
+          nameAr: appliedPromo.nameAr,
+          savings: lineSavings,
+          type: appliedPromo.type,
+        });
+      }
+    }
+
+    var effectiveUnitPrice = qty > 0 ? Number((lineFinal / qty).toFixed(2)) : originalPrice;
+    originalSubtotal = Number((originalSubtotal + lineOriginal).toFixed(2));
+    itemsSubtotal = Number((itemsSubtotal + lineFinal).toFixed(2));
+
+    resolvedLines.push({
+      productId: product.id,
+      productName: product.name || product.id,
+      quantity: qty,
+      originalUnitPrice: originalPrice,
+      price: effectiveUnitPrice,
+      subtotal: Number(lineFinal.toFixed(2)),
+      lineSavings: lineSavings,
+    });
+  }
+
+  var itemSavings = Math.max(0, Number((originalSubtotal - itemsSubtotal).toFixed(2)));
+
+  // 2. Bundle offers (when all bundle products are present in cart)
+  var bundleDiscount = 0;
+  for (var bi = 0; bi < activePromos.length; bi++) {
+    var bundle = activePromos[bi];
+    if (bundle.type !== 'bundle' || !bundle.productIds || bundle.productIds.length < 2) continue;
+    var reqIds = bundle.productIds;
+    var hasAll = true;
+    var currentBundleSum = 0;
+    for (var ri = 0; ri < reqIds.length; ri++) {
+      var foundLine = null;
+      for (var fl = 0; fl < resolvedLines.length; fl++) {
+        if (resolvedLines[fl].productId === reqIds[ri] && resolvedLines[fl].quantity >= 1) {
+          foundLine = resolvedLines[fl];
+          break;
+        }
+      }
+      if (!foundLine) {
+        hasAll = false;
+        break;
+      }
+      currentBundleSum += foundLine.price;
+    }
+    if (!hasAll) continue;
+    var targetPrice = bundle.bundlePrice && bundle.bundlePrice > 0
+      ? bundle.bundlePrice
+      : bundle.discountType === 'percent'
+      ? currentBundleSum * (1 - bundle.discountValue / 100)
+      : Math.max(0, currentBundleSum - bundle.discountValue);
+    var diff = Math.max(0, Number((currentBundleSum - targetPrice).toFixed(2)));
+    if (diff > 0) {
+      bundleDiscount = Number((bundleDiscount + diff).toFixed(2));
+      appliedPromotions.push({
+        id: bundle.id,
+        nameAr: bundle.nameAr,
+        savings: diff,
+        type: 'bundle',
+      });
+    }
+  }
+
+  var afterBundles = Math.max(0, Number((itemsSubtotal - bundleDiscount).toFixed(2)));
+
+  // 3. Minimum-order discount (promotion overrides Settings rule)
+  var minOrderPromo = null;
+  for (var mp = 0; mp < activePromos.length; mp++) {
+    if (activePromos[mp].type === 'min_order_discount') {
+      minOrderPromo = activePromos[mp];
+      break;
+    }
+  }
+  var minOrderThreshold = (minOrderPromo && minOrderPromo.minOrderValue) || pricing.minOrderDiscountThreshold || 0;
+  var minOrderValue = (minOrderPromo && minOrderPromo.discountValue) || pricing.minOrderDiscountPercent || 0;
+  var orderLevelDiscount = 0;
+  if (minOrderThreshold > 0 && minOrderValue > 0 && afterBundles >= minOrderThreshold) {
+    var rawMinDisc = minOrderPromo && minOrderPromo.discountType === 'fixed'
+      ? minOrderPromo.discountValue
+      : (afterBundles * minOrderValue) / 100;
+    var cappedMinDisc = minOrderPromo && minOrderPromo.maxDiscount
+      ? Math.min(rawMinDisc, minOrderPromo.maxDiscount)
+      : rawMinDisc;
+    orderLevelDiscount = Number(cappedMinDisc.toFixed(2));
+    appliedPromotions.push({
+      id: (minOrderPromo && minOrderPromo.id) || 'min-order-rule',
+      nameAr: (minOrderPromo && minOrderPromo.nameAr) || ('خصم تجاوز ' + minOrderThreshold),
+      savings: orderLevelDiscount,
+      type: 'min_order_discount',
+    });
+  }
+
+  var extraDiscounts = Math.min(afterBundles, orderLevelDiscount);
+  var subtotalAfterDiscounts = Math.max(0, Number((afterBundles - extraDiscounts).toFixed(2)));
+  var totalDiscount = Number((itemSavings + bundleDiscount + extraDiscounts).toFixed(2));
+
+  // 4. Free delivery threshold (default 100, matching promotionsEngine.ts)
+  var freeDeliveryPromo = null;
+  for (var fp = 0; fp < activePromos.length; fp++) {
+    if (activePromos[fp].type === 'free_delivery') {
+      freeDeliveryPromo = activePromos[fp];
+      break;
+    }
+  }
+  var freeDeliveryThreshold = (freeDeliveryPromo && freeDeliveryPromo.minOrderValue) || pricing.freeDeliveryThreshold || 100;
+  var freeDeliveryUnlocked =
+    deliveryMethod === 'pickup' || (subtotalAfterDiscounts >= freeDeliveryThreshold && freeDeliveryThreshold > 0);
+  var serverDeliveryFee =
+    deliveryMethod === 'pickup' || freeDeliveryUnlocked || resolvedLines.length === 0
+      ? 0
+      : Math.max(0, Number((pricing.deliveryFee || 0).toFixed(2)));
+  var serverTotal = Math.max(0, Number((subtotalAfterDiscounts + serverDeliveryFee).toFixed(2)));
+
+  return {
+    lines: resolvedLines,
+    originalSubtotal: originalSubtotal,
+    itemsSubtotal: itemsSubtotal,
+    itemSavings: itemSavings,
+    bundleDiscount: bundleDiscount,
+    orderLevelDiscount: orderLevelDiscount,
+    discountTotal: totalDiscount,
+    subtotalAfterDiscounts: subtotalAfterDiscounts,
+    deliveryFee: serverDeliveryFee,
+    freeDeliveryThreshold: freeDeliveryThreshold,
+    freeDeliveryUnlocked: freeDeliveryUnlocked,
+    total: serverTotal,
+    appliedPromotions: appliedPromotions,
+  };
+}
+
+function formatSheetPhoneCell_(phone) {
+  var s = sanitizeFormulaText_(String(phone === null || phone === undefined ? '' : phone).trim());
+  if (!s) return '';
+  // Preserve leading zeros in Google Sheets (e.g., 0912345678 must not become 912345678).
+  if (s.charAt(0) !== "'" && /^0\d/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function buildRowArrayPreservingHeaders_(headers, obj) {
+  return headers.map(function (header) {
+    if (!header) return '';
+    return Object.prototype.hasOwnProperty.call(obj, header) ? obj[header] : '';
+  });
+}
+
+function countRowsMatchingColumn_(sheet, colIndexZeroBased, targetValue) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  var values = sheet.getRange(2, colIndexZeroBased + 1, lastRow - 1, 1).getValues();
+  var target = String(targetValue).trim();
+  var count = 0;
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] === null || values[i][0] === undefined ? '' : values[i][0]).trim() === target) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function deleteRowsMatchingColumn_(sheet, colIndexZeroBased, targetValue) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+  var values = sheet.getRange(2, colIndexZeroBased + 1, lastRow - 1, 1).getValues();
+  var target = String(targetValue).trim();
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (String(values[i][0] === null || values[i][0] === undefined ? '' : values[i][0]).trim() === target) {
+      sheet.deleteRow(i + 2);
+    }
+  }
+}
+
+function normalizeOrderPhone_(rawPhone) {
+  if (typeof rawPhone !== 'string' && typeof rawPhone !== 'number') {
+    throw makeAppError_('VALIDATION_ERROR', 'Customer phone is required.');
+  }
+  var trimmed = String(rawPhone).trim();
+  if (!trimmed || trimmed.length > 30) {
+    throw makeAppError_('VALIDATION_ERROR', 'Customer phone must be a valid phone number.');
+  }
+  var stripped = trimmed.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
+  if (!/^\d+$/.test(stripped) || stripped.length < 7 || stripped.length > 15) {
+    throw makeAppError_('VALIDATION_ERROR', 'Customer phone must contain between 7 and 15 digits.');
+  }
+  return trimmed;
+}
+
+function createOrder_(ss, payload) {
+  var orderId = requireSafeIdentifier_(payload.idempotencyKey, 'idempotencyKey', 80);
+  var customerName = requireNonEmptyString_(payload.customerName, 'customerName', 120);
+  if (customerName.length < 2) {
+    throw makeAppError_('VALIDATION_ERROR', 'Customer name must be at least 2 characters.');
+  }
+  var phone = normalizeOrderPhone_(payload.phone);
+
+  var deliveryMethod = String(payload.deliveryMethod || 'delivery').trim().toLowerCase();
+  if (deliveryMethod !== 'delivery' && deliveryMethod !== 'pickup') {
+    throw makeAppError_('VALIDATION_ERROR', 'deliveryMethod must be "delivery" or "pickup".');
+  }
+
+  var address = '';
+  if (deliveryMethod === 'pickup') {
+    address = 'استلام من الصيدلية';
+  } else {
+    address = requireNonEmptyString_(payload.address, 'address', 300);
+    if (address.length < 5) {
+      throw makeAppError_('VALIDATION_ERROR', 'Delivery address must be at least 5 characters.');
+    }
+  }
+
+  var customerNotes = '';
+  if (payload.notes !== undefined && payload.notes !== null) {
+    if (typeof payload.notes !== 'string') {
+      throw makeAppError_('VALIDATION_ERROR', 'Field "notes" must be a string.');
+    }
+    customerNotes = payload.notes.trim().slice(0, 500);
+  }
+
+  if (!Array.isArray(payload.items) || payload.items.length === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'Order must include at least one item.');
+  }
+  if (payload.items.length > 50) {
+    throw makeAppError_('VALIDATION_ERROR', 'Order cannot exceed 50 line items.');
+  }
+
+  // Aggregate quantities by productId to prevent bypassing stock checks via duplicate lines.
+  var requestedQtyByProduct = {};
+  var requestedProductOrder = [];
+  for (var i = 0; i < payload.items.length; i++) {
+    var rawItem = payload.items[i];
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Each order item must be an object.');
+    }
+    var productId = requireSafeIdentifier_(rawItem.productId, 'items[' + i + '].productId', 120);
+    var qty = requireNonNegativeInteger_(rawItem.quantity, 'items[' + i + '].quantity');
+    if (qty < 1 || qty > 99) {
+      throw makeAppError_('VALIDATION_ERROR', 'Item quantity must be an integer between 1 and 99.');
+    }
+    if (!Object.prototype.hasOwnProperty.call(requestedQtyByProduct, productId)) {
+      requestedQtyByProduct[productId] = qty;
+      requestedProductOrder.push(productId);
+    } else {
+      var combinedQty = requestedQtyByProduct[productId] + qty;
+      if (combinedQty > 99) {
+        throw makeAppError_('VALIDATION_ERROR', 'Combined quantity for a single product cannot exceed 99.');
+      }
+      requestedQtyByProduct[productId] = combinedQty;
+    }
+  }
+
+  var ordersSheet = requireSheet_(ss, SHEET_NAMES.ORDERS);
+  var itemsSheet = requireSheet_(ss, SHEET_NAMES.ORDER_ITEMS);
+  var productsSheet = requireSheet_(ss, SHEET_NAMES.PRODUCTS);
+
+  var ordersHeaderInfo = getSheetHeaders_(ordersSheet);
+  var itemsHeaderInfo = getSheetHeaders_(itemsSheet);
+  var productsHeaderInfo = getSheetHeaders_(productsSheet);
+
+  var requiredOrderCols = ['id', 'customerName', 'phone', 'address', 'total', 'status', 'notes', 'createdAt'];
+  for (var oc = 0; oc < requiredOrderCols.length; oc++) {
+    if (ordersHeaderInfo.indexByName[requiredOrderCols[oc]] === undefined) {
+      throw makeAppError_('SCHEMA_MISMATCH', 'Orders sheet is missing required "' + requiredOrderCols[oc] + '" header.');
+    }
+  }
+  var requiredItemCols = ['id', 'orderId', 'productId', 'productName', 'quantity', 'price', 'subtotal'];
+  for (var ic = 0; ic < requiredItemCols.length; ic++) {
+    if (itemsHeaderInfo.indexByName[requiredItemCols[ic]] === undefined) {
+      throw makeAppError_('SCHEMA_MISMATCH', 'OrderItems sheet is missing required "' + requiredItemCols[ic] + '" header.');
+    }
+  }
+  var prodIdCol = productsHeaderInfo.indexByName.id;
+  var prodPriceCol = productsHeaderInfo.indexByName.price;
+  var prodStockCol = productsHeaderInfo.indexByName.stock;
+  var prodNameCol = productsHeaderInfo.indexByName.name;
+  var prodActiveCol = productsHeaderInfo.indexByName.active;
+  if (
+    prodIdCol === undefined ||
+    prodPriceCol === undefined ||
+    prodStockCol === undefined ||
+    prodNameCol === undefined ||
+    prodActiveCol === undefined
+  ) {
+    throw makeAppError_('SCHEMA_MISMATCH', 'Products sheet is missing required headers.');
+  }
+
+  // Idempotency check BEFORE any validation of stock or sheet mutation.
+  var existingOrderRowIndex = findRowIndexByColumnValueStrict_(
+    ordersSheet,
+    ordersHeaderInfo.indexByName.id,
+    orderId
+  );
+  if (existingOrderRowIndex) {
+    var existingOrder = rowArrayToObject_(ordersSheet, existingOrderRowIndex, ordersHeaderInfo.headers);
+    var existingItemCount = countRowsMatchingColumn_(itemsSheet, itemsHeaderInfo.indexByName.orderId, orderId);
+    return {
+      id: orderId,
+      status: String(existingOrder.status || 'pending'),
+      total: Number(existingOrder.total) || 0,
+      itemCount: existingItemCount,
+      createdAt: String(existingOrder.createdAt || ''),
+      deduplicated: true,
+    };
+  }
+
+  // Guard against orphaned OrderItems from an interrupted previous attempt.
+  var orphanCount = countRowsMatchingColumn_(itemsSheet, itemsHeaderInfo.indexByName.orderId, orderId);
+  if (orphanCount > 0) {
+    throw makeAppError_(
+      'CONFLICT',
+      'An incomplete order attempt with this identifier already exists. Please start a new order.'
+    );
+  }
+
+  // Single read of Products sheet for strict lookup, duplicate check, pricing, and stock verification.
+  var prodLastRow = productsSheet.getLastRow();
+  var prodCategoryCol = productsHeaderInfo.indexByName.category;
+  var prodBrandCol = productsHeaderInfo.indexByName.brand;
+  var prodBrandIdCol = productsHeaderInfo.indexByName.brandId;
+  var updatedAtCol = productsHeaderInfo.indexByName.updatedAt;
+  var productById = {};
+  if (prodLastRow >= 2) {
+    var prodValues = productsSheet.getRange(2, 1, prodLastRow - 1, productsHeaderInfo.headers.length).getValues();
+    for (var pr = 0; pr < prodValues.length; pr++) {
+      var pRow = prodValues[pr];
+      var pid = String(pRow[prodIdCol] === null || pRow[prodIdCol] === undefined ? '' : pRow[prodIdCol]).trim();
+      if (!pid) continue;
+      if (Object.prototype.hasOwnProperty.call(productById, pid)) {
+        if (Object.prototype.hasOwnProperty.call(requestedQtyByProduct, pid)) {
+          throw makeAppError_('CONFLICT', 'Duplicate product identifier detected in Products sheet.');
+        }
+        continue;
+      }
+      productById[pid] = {
+        id: pid,
+        rowIndex: pr + 2,
+        name: String(pRow[prodNameCol] === null || pRow[prodNameCol] === undefined ? '' : pRow[prodNameCol]).trim(),
+        category: prodCategoryCol !== undefined ? String(pRow[prodCategoryCol] === null || pRow[prodCategoryCol] === undefined ? '' : pRow[prodCategoryCol]).trim() : '',
+        brand: prodBrandCol !== undefined ? String(pRow[prodBrandCol] === null || pRow[prodBrandCol] === undefined ? '' : pRow[prodBrandCol]).trim() : '',
+        brandId: prodBrandIdCol !== undefined ? String(pRow[prodBrandIdCol] === null || pRow[prodBrandIdCol] === undefined ? '' : pRow[prodBrandIdCol]).trim() : '',
+        price: pRow[prodPriceCol],
+        stock: pRow[prodStockCol],
+        active: pRow[prodActiveCol],
+        updatedAt: updatedAtCol !== undefined ? pRow[updatedAtCol] : '',
+      };
+    }
+  }
+
+  var validatedLineInputs = [];
+  var stockUpdates = [];
+
+  for (var li = 0; li < requestedProductOrder.length; li++) {
+    var targetId = requestedProductOrder[li];
+    var qtyReq = requestedQtyByProduct[targetId];
+    if (!Object.prototype.hasOwnProperty.call(productById, targetId)) {
+      throw makeAppError_('NOT_FOUND', 'One or more requested products were not found.');
+    }
+    var prod = productById[targetId];
+    if (!isActiveFlag_(prod.active)) {
+      throw makeAppError_('CONFLICT', 'Product "' + (prod.name || targetId) + '" is currently unavailable.');
+    }
+    var unitPrice = requireNonNegativeNumber_(prod.price, 'price');
+    var currentStock = parseExistingStockOrThrow_(prod.stock);
+    if (currentStock < qtyReq) {
+      throw makeAppError_(
+        'INSUFFICIENT_STOCK',
+        'Insufficient stock for "' + (prod.name || targetId) + '". Available: ' + currentStock + '.'
+      );
+    }
+
+    validatedLineInputs.push({
+      product: {
+        id: targetId,
+        name: prod.name || targetId,
+        category: prod.category,
+        categoryId: prod.category,
+        brand: prod.brand,
+        brandId: prod.brandId,
+        price: unitPrice,
+      },
+      quantity: qtyReq,
+    });
+
+    stockUpdates.push({
+      rowIndex: prod.rowIndex,
+      previousStock: currentStock,
+      previousUpdatedAt: prod.updatedAt,
+      nextStock: currentStock - qtyReq,
+    });
+  }
+
+  var pricing = readOrderPricingSettings_(ss);
+  var activeOfferRows = [];
+  try {
+    activeOfferRows = readPublicOffers_(ss);
+  } catch (ignoreOffersErr) {
+    activeOfferRows = [];
+  }
+  var serverPromotions = (pricing.promotions || []).concat(offersToOrderPromotions_(activeOfferRows));
+  var priced = calculateOrderPricingServer_({
+    items: validatedLineInputs,
+    promotions: serverPromotions,
+    pricing: pricing,
+    deliveryMethod: deliveryMethod,
+  });
+
+  var resolvedItems = priced.lines.map(function (line, idx) {
+    return {
+      id: orderId + '-i' + (idx + 1),
+      orderId: orderId,
+      productId: line.productId,
+      productName: line.productName,
+      quantity: line.quantity,
+      price: line.price,
+      subtotal: line.subtotal,
+    };
+  });
+
+  var serverSubtotal = priced.originalSubtotal;
+  var serverDiscount = priced.discountTotal;
+  var serverDeliveryFee = priced.deliveryFee;
+  var serverTotal = priced.total;
+
+  var createdAt = new Date().toISOString();
+  var noteParts = [
+    deliveryMethod === 'pickup' ? 'Method: pickup' : 'Method: delivery',
+    'Subtotal: ' + serverSubtotal,
+  ];
+  if (serverDiscount > 0) noteParts.push('Discount: ' + serverDiscount);
+  noteParts.push('Delivery: ' + serverDeliveryFee);
+  if (customerNotes) noteParts.push('Note: ' + customerNotes);
+  var combinedNotes = sanitizeFormulaText_(noteParts.join(' | '));
+
+  var itemRowArrays = resolvedItems.map(function (item) {
+    return buildRowArrayPreservingHeaders_(itemsHeaderInfo.headers, {
+      id: item.id,
+      orderId: item.orderId,
+      productId: item.productId,
+      productName: sanitizeFormulaText_(item.productName),
+      quantity: item.quantity,
+      price: item.price,
+      subtotal: item.subtotal,
+    });
+  });
+
+  var phoneCellValue = formatSheetPhoneCell_(phone);
+  var orderRecord = {
+    id: orderId,
+    customerName: sanitizeFormulaText_(customerName),
+    phone: phoneCellValue,
+    address: sanitizeFormulaText_(address),
+    total: serverTotal,
+    status: 'pending',
+    notes: combinedNotes,
+    createdAt: createdAt,
+  };
+
+  var appliedStockUpdates = [];
+
+  try {
+    // 1. Write all OrderItems rows in a single batch call.
+    var itemStartRow = itemsSheet.getLastRow() + 1;
+    itemsSheet
+      .getRange(itemStartRow, 1, itemRowArrays.length, itemsHeaderInfo.headers.length)
+      .setValues(itemRowArrays);
+
+    // 2. Write the parent Orders row aligned strictly to existing headers.
+    writeObjectToRowPreservingHeaders_(ordersSheet, ordersHeaderInfo.headers, null, {}, orderRecord);
+
+    // Enforce explicit plain-text cell format on Orders.phone so leading zeros are preserved.
+    var writtenOrderRow = ordersSheet.getLastRow();
+    var writtenId = writtenOrderRow >= 2
+      ? String(ordersSheet.getRange(writtenOrderRow, ordersHeaderInfo.indexByName.id + 1).getValue() || '').trim()
+      : '';
+    if (writtenId !== orderId) {
+      writtenOrderRow = findRowIndexByColumnValueStrict_(ordersSheet, ordersHeaderInfo.indexByName.id, orderId) || 0;
+    }
+    if (writtenOrderRow >= 2) {
+      var phoneCell = ordersSheet.getRange(writtenOrderRow, ordersHeaderInfo.indexByName.phone + 1);
+      phoneCell.setNumberFormat('@');
+      phoneCell.setValue(phoneCellValue);
+    }
+
+    // 3. Decrement Products stock inside the same script lock.
+    // Register each update BEFORE mutating so rollback restores even partially failed writes.
+    for (var su = 0; su < stockUpdates.length; su++) {
+      var upd = stockUpdates[su];
+      appliedStockUpdates.push(upd);
+      productsSheet.getRange(upd.rowIndex, prodStockCol + 1).setValue(upd.nextStock);
+      if (updatedAtCol !== undefined) {
+        productsSheet.getRange(upd.rowIndex, updatedAtCol + 1).setValue(createdAt);
+      }
+    }
+  } catch (writeErr) {
+    // Compensating rollback in reverse order. Both stock and updatedAt are restored.
+    for (var rb = appliedStockUpdates.length - 1; rb >= 0; rb--) {
+      var rbEntry = appliedStockUpdates[rb];
+      try {
+        productsSheet
+          .getRange(rbEntry.rowIndex, prodStockCol + 1)
+          .setValue(rbEntry.previousStock);
+      } catch (ignoreStockRb) {}
+      if (updatedAtCol !== undefined) {
+        try {
+          productsSheet
+            .getRange(rbEntry.rowIndex, updatedAtCol + 1)
+            .setValue(rbEntry.previousUpdatedAt);
+        } catch (ignoreUpdatedAtRb) {}
+      }
+    }
+    // Unconditionally clean up any partially written rows for this unique orderId.
+    // Safe because existingOrderRowIndex === null and orphanCount === 0 were verified under lock.
+    try {
+      deleteRowsMatchingColumn_(ordersSheet, ordersHeaderInfo.indexByName.id, orderId);
+    } catch (ignoreOrderRb) {}
+    try {
+      deleteRowsMatchingColumn_(itemsSheet, itemsHeaderInfo.indexByName.orderId, orderId);
+    } catch (ignoreItemsRb) {}
+    throw writeErr;
+  }
+
+  return {
+    id: orderId,
+    status: 'pending',
+    subtotal: serverSubtotal,
+    discountTotal: serverDiscount,
+    deliveryFee: serverDeliveryFee,
+    total: serverTotal,
+    appliedPromotions: priced.appliedPromotions,
+    itemCount: resolvedItems.length,
+    items: resolvedItems,
+    createdAt: createdAt,
+    deduplicated: false,
+  };
+}
+
 function adjustProductStock_(ss, payload) {
   var id = requireSafeIdentifier_(payload.productId !== undefined ? payload.productId : payload.id, 'productId', 120);
   var delta = requireNonZeroInteger_(payload.delta, 'delta', MAX_STOCK_DELTA);
@@ -1468,9 +2344,10 @@ function writeObjectToRowPreservingHeaders_(sheet, headers, existingRowIndex, ex
   }
 }
 
-function withWriteLock_(fn) {
+function withWriteLock_(fn, timeoutMs) {
   var lock = LockService.getScriptLock();
-  var acquired = lock.tryLock(LOCK_TIMEOUT_MS);
+  var waitMs = typeof timeoutMs === 'number' && isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : LOCK_TIMEOUT_MS;
+  var acquired = lock.tryLock(waitMs);
   if (!acquired) {
     return errorResponse('LOCK_TIMEOUT', 'Another write is in progress. Please retry.');
   }

@@ -28,6 +28,7 @@ import {
   setAdminOfferActive,
   setAdminProductActive,
   saveAdminSettings,
+  submitPublicOrder,
   upsertAdminCategory,
   upsertAdminOffer,
   upsertAdminProduct,
@@ -69,9 +70,16 @@ import {
   Promotion,
   ShoppingMode,
   StockMovement,
+  TopNavItemConfig,
 } from '../types/pharmacy';
 import {calculatePointsForAmount, computeLoyaltySnapshot, LoyaltySnapshot} from '../utils/loyaltyEngine';
 import {calculateSmartCart, CartCalculationResult} from '../utils/promotionsEngine';
+import {
+  buildServerVerifiablePromotions,
+  createOrderIdempotencyKey,
+  isValidIdempotencyKey,
+  parsePromotionsConfigSetting,
+} from '../utils/checkoutPricing';
 import {validateWhatsAppNumber} from '../utils/whatsapp';
 
 export interface ToastItem {
@@ -138,10 +146,12 @@ interface PharmacyContextValue {
   categories: Category[];
   brands: Brand[];
   promotions: Promotion[];
+  syncedPromotionsConfig: Promotion[];
   offers: Offer[];
   banners: PromoBanner[];
   galleryItems: GalleryItem[];
   homeSections: HomeSectionConfig[];
+  topNavItems: TopNavItemConfig[];
   orders: Order[];
   movements: StockMovement[];
   requests: MedicineRequest[];
@@ -180,6 +190,7 @@ interface PharmacyContextValue {
 
   // Orders & Checkout
   placeOrder: (input: {
+    idempotencyKey?: string;
     customerName: string;
     phone: string;
     address: string;
@@ -187,7 +198,10 @@ interface PharmacyContextValue {
     deliveryMethod: DeliveryMethod;
     paymentMethod: PaymentMethod;
     redeemPoints?: number;
-  }) => Order | null;
+  }) => Promise<
+    | { ok: true; order: Order; deduplicated?: boolean }
+    | { ok: false; message: string; code?: string }
+  >;
   updateOrderStatus: (orderId: string, status: OrderStatus) => void;
 
   // Customer Profile (Demo Local Auth — NO plaintext passwords stored!)
@@ -254,6 +268,7 @@ interface PharmacyContextValue {
   archiveGalleryItem: (id: string) => Promise<boolean>;
   restoreGalleryItem: (id: string) => Promise<boolean>;
   saveHomeSections: (next: HomeSectionConfig[]) => void;
+  saveTopNavItems: (next: TopNavItemConfig[]) => void;
   updateLoyaltyConfig: (next: LoyaltyConfig) => void;
   saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
   deleteOffer: (offerId: string) => Promise<boolean>;
@@ -340,6 +355,10 @@ function parseLocationPath(): {
   const map: Record<string, CustomerRoute> = {
     '/': 'home',
     '/shop': 'shop',
+    '/offers': 'offers',
+    '/discounts': 'discounts',
+    '/bundles': 'bundles',
+    '/events': 'events',
     '/brands': 'brands',
     '/favorites': 'favorites',
     '/orders': 'orders',
@@ -374,10 +393,12 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [categories, setCategories] = useState<Category[]>(initial.categories);
   const [brands, setBrands] = useState<Brand[]>(initial.brands);
   const [promotions, setPromotions] = useState<Promotion[]>(initial.promotions);
+  const [syncedPromotionsConfig, setSyncedPromotionsConfig] = useState<Promotion[]>([]);
   const [offers, setOffers] = useState<Offer[]>(initial.offers);
   const [banners, setBanners] = useState<PromoBanner[]>(initial.banners);
   const [galleryItems, setGalleryItems] = useState<GalleryItem[]>(initial.gallery);
   const [homeSections, setHomeSections] = useState<HomeSectionConfig[]>(initial.homeSections);
+  const [topNavItems, setTopNavItems] = useState<TopNavItemConfig[]>(initial.topNavItems);
   const [orders, setOrders] = useState<Order[]>(initial.orders);
   const [movements, setMovements] = useState<StockMovement[]>(initial.movements);
   const [requests, setRequests] = useState<MedicineRequest[]>(initial.requests);
@@ -441,6 +462,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   useEffect(() => {
     pharmacyRepository.save('homeSections', homeSections);
   }, [homeSections]);
+  useEffect(() => {
+    pharmacyRepository.save('topNavItems', topNavItems);
+  }, [topNavItems]);
   useEffect(() => {
     pharmacyRepository.save('orders', orders);
   }, [orders]);
@@ -664,6 +688,28 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         });
       }
 
+      // Backfill brand images stored in Google Drive as banner assets with entityId prefix "brand-img-".
+      // Never overwrite an existing brand.logo URL.
+      const remoteBrandMedia = activeMedia
+        .filter((m) => m.entityType === 'banner' && String(m.entityId || '').startsWith('brand-img-') && m.imageUrl)
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      if (remoteBrandMedia.length > 0) {
+        const latestBrandImageById = new Map<string, string>();
+        for (const asset of remoteBrandMedia) {
+          const brandId = String(asset.entityId).slice('brand-img-'.length);
+          if (brandId) {
+            latestBrandImageById.set(brandId, asset.imageUrl);
+          }
+        }
+        setBrands((prev) =>
+          prev.map((brand) => {
+            if (brand.logo) return brand;
+            const url = latestBrandImageById.get(brand.id);
+            return url ? {...brand, logo: url} : brand;
+          }),
+        );
+      }
+
       const logoAssets = activeMedia
         .filter((m) => m.entityType === 'logo' && m.imageUrl)
         .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
@@ -685,6 +731,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
       const remoteMedia = Array.isArray(res.data.media) ? res.data.media : [];
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
+      const remotePromoConfig = parsePromotionsConfigSetting(remoteSettings);
 
       setProducts((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -700,6 +747,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         const byId = new Map(prev.map((o) => [o.id, o]));
         return remoteOffers.map((row) => mapSheetOfferToFrontend(row, byId.get(String(row.id || ''))));
       });
+      setSyncedPromotionsConfig(remotePromoConfig);
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
@@ -1238,7 +1286,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   // Checkout / Place Order (with smart promotions + loyalty redemption & earning!)
   const placeOrder = useCallback(
-    (input: {
+    async (input: {
+      idempotencyKey?: string;
       customerName: string;
       phone: string;
       address: string;
@@ -1246,157 +1295,160 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       deliveryMethod: DeliveryMethod;
       paymentMethod: PaymentMethod;
       redeemPoints?: number;
-    }): Order | null => {
+    }): Promise<
+      | { ok: true; order: Order; deduplicated?: boolean }
+      | { ok: false; message: string; code?: string }
+    > => {
+      const serverPromos = buildServerVerifiablePromotions(syncedPromotionsConfig, offers);
+      const serverProducts = products.map((p) => ({ ...p, offerPrice: null }));
       const calc = calculateSmartCart({
         cart,
-        products,
-        promotions,
+        products: serverProducts,
+        promotions: serverPromos,
         settings,
         deliveryMethod: input.deliveryMethod,
-        validOrdersCount: loyaltySnapshot.validOrderCount,
-        customerTier: loyaltySnapshot.tier,
+        validOrdersCount: 0,
+        customerTier: 'bronze',
       });
 
       if (calc.lines.length === 0) {
-        notify('لا توجد منتجات متوفرة في السلة لإتمام الطلب.', 'warning');
-        return null;
+        const message = 'لا توجد منتجات متوفرة في السلة لإتمام الطلب.';
+        notify(message, 'warning');
+        return { ok: false, message, code: 'EMPTY_CART' };
       }
 
-      const ptsRequested = Math.min(loyaltySnapshot.balance, Math.max(0, input.redeemPoints || 0));
-      const loyaltyDiscount =
-        ptsRequested >= loyaltyConfig.minRedeemPoints && loyaltyConfig.redeemPointsUnit > 0
-          ? Math.min(
-              calc.subtotalAfterDiscounts,
-              Number(((ptsRequested / loyaltyConfig.redeemPointsUnit) * loyaltyConfig.redeemValueLyd).toFixed(2)),
-            )
-          : 0;
+      const idempotencyKey = isValidIdempotencyKey(input.idempotencyKey?.trim())
+        ? input.idempotencyKey!.trim()
+        : createOrderIdempotencyKey();
 
-      const finalTotal = Math.max(0, Number((calc.subtotalAfterDiscounts - loyaltyDiscount + calc.deliveryFee).toFixed(2)));
-      const earnedPts = calculatePointsForAmount(finalTotal, loyaltyConfig);
-      const orderNum = `ALB-${1044 + orders.length}`;
+      try {
+        const res = await submitPublicOrder({
+          idempotencyKey,
+          customerName: input.customerName.trim(),
+          phone: input.phone.trim(),
+          deliveryMethod: input.deliveryMethod,
+          address: input.deliveryMethod === 'pickup' ? '' : input.address.trim(),
+          notes: input.notes?.trim() || '',
+          // Send only product IDs and quantities; server recalculates all prices and totals.
+          items: calc.lines.map((l) => ({
+            productId: l.product.id,
+            quantity: l.quantity,
+          })),
+        });
 
-      const newOrder: Order = {
-        id: `ord-${Date.now()}`,
-        orderNumber: orderNum,
-        createdAt: new Date().toISOString(),
-        customerName: input.customerName.trim(),
-        phone: input.phone.trim(),
-        address: input.deliveryMethod === 'pickup' ? 'استلام من الصيدلية' : input.address.trim(),
-        notes: input.notes?.trim() || '',
-        deliveryMethod: input.deliveryMethod,
-        paymentMethod: input.paymentMethod,
-        items: calc.lines.map((l) => ({
-          productId: l.product.id,
-          nameAr: l.product.nameAr,
-          nameEn: l.product.nameEn,
-          brand: l.product.brand,
-          price: l.unitPrice,
-          originalPrice: l.originalUnitPrice,
-          quantity: l.quantity,
-          image: l.product.image,
-          appliedPromoName: l.appliedPromoName,
-        })),
-        subtotal: calc.originalSubtotal,
-        discountTotal: calc.totalDiscount,
-        loyaltyDiscount,
-        loyaltyPointsUsed: loyaltyDiscount > 0 ? ptsRequested : 0,
-        loyaltyPointsEarned: earnedPts,
-        appliedPromotions: calc.appliedPromotions.map((p) => p.nameAr),
-        deliveryFee: calc.deliveryFee,
-        total: finalTotal,
-        status: 'pending',
-        isDemo: true,
-      };
+        const serverOrder = res.data;
+        if (!res.ok || !serverOrder || !serverOrder.id) {
+          const message = 'تعذّر تأكيد حفظ الطلب على الخادم. يرجى المحاولة مرة أخرى.';
+          notify(message, 'warning');
+          return { ok: false, message, code: 'INVALID_RESPONSE' };
+        }
 
-      setOrders((prev) => [newOrder, ...prev]);
+        const deduplicated = Boolean(serverOrder.deduplicated);
+        const serverItemsMap = new Map((serverOrder.items || []).map((i) => [i.productId, i]));
+        const confirmedOrder: Order = {
+          id: serverOrder.id,
+          orderNumber: serverOrder.id,
+          createdAt: serverOrder.createdAt || new Date().toISOString(),
+          customerName: input.customerName.trim(),
+          phone: input.phone.trim(),
+          address: input.deliveryMethod === 'pickup' ? 'استلام من الصيدلية' : input.address.trim(),
+          notes: input.notes?.trim() || '',
+          deliveryMethod: input.deliveryMethod,
+          paymentMethod: input.paymentMethod,
+          items: calc.lines.map((l) => {
+            const srv = serverItemsMap.get(l.product.id);
+            return {
+              productId: l.product.id,
+              nameAr: srv?.productName || l.product.nameAr,
+              nameEn: l.product.nameEn,
+              brand: l.product.brand,
+              price: srv ? srv.price : l.unitPrice,
+              originalPrice: l.originalUnitPrice,
+              quantity: srv ? srv.quantity : l.quantity,
+              image: l.product.image,
+              appliedPromoName: l.appliedPromoName,
+            };
+          }),
+          subtotal: serverOrder.subtotal ?? calc.originalSubtotal,
+          discountTotal: serverOrder.discountTotal ?? 0,
+          loyaltyDiscount: 0,
+          loyaltyPointsUsed: 0,
+          loyaltyPointsEarned: 0,
+          appliedPromotions: Array.isArray(serverOrder.appliedPromotions)
+            ? serverOrder.appliedPromotions.map((p) => String(p.nameAr || p.id || '').trim()).filter(Boolean)
+            : [],
+          deliveryFee: serverOrder.deliveryFee ?? calc.deliveryFee,
+          total: serverOrder.total,
+          status:
+            serverOrder.status === 'confirmed' ||
+            serverOrder.status === 'preparing' ||
+            serverOrder.status === 'ready' ||
+            serverOrder.status === 'delivered' ||
+            serverOrder.status === 'cancelled'
+              ? serverOrder.status
+              : 'pending',
+          isDemo: false,
+        };
 
-      // Update loyalty balance & history
-      if (loyaltyDiscount > 0 && ptsRequested > 0) {
-        setCustomerProfile((prev) => ({
-          ...prev,
-          redeemedPoints: prev.redeemedPoints + ptsRequested,
-        }));
-        setLoyaltyTransactions((prev) => [
-          {
-            id: `ltx-r-${Date.now()}`,
-            date: new Date().toISOString().split('T')[0],
-            type: 'redeem',
-            points: -ptsRequested,
-            descriptionAr: `استبدال نقاط في الطلب ${orderNum}`,
-            orderNumber: orderNum,
-          },
-          ...prev,
-        ]);
+        if (!deduplicated) {
+          setOrders((prev) => (prev.some((o) => o.id === confirmedOrder.id) ? prev : [confirmedOrder, ...prev]));
+          setProducts((prev) =>
+            prev.map((prod) => {
+              const ordered = calc.lines.find((l) => l.product.id === prod.id);
+              if (!ordered) return prod;
+              return {
+                ...prod,
+                stock: Math.max(0, prod.stock - ordered.quantity),
+                soldCount: prod.soldCount + ordered.quantity,
+              };
+            }),
+          );
+        }
+
+        setCart([]);
+        pushCustomerNotification({
+          titleAr: `تم تسجيل طلبك ${confirmedOrder.orderNumber}`,
+          messageAr: 'تم استلام طلبك بنجاح وحفظه لدى الصيدلية بانتظار التأكيد.',
+          tone: 'order',
+        });
+        notify(
+          deduplicated
+            ? `تم تأكيد استلام هذا الطلب مسبقاً (${confirmedOrder.orderNumber}).`
+            : `تم إرسال وحفظ طلبك بنجاح (${confirmedOrder.orderNumber}).`,
+          'celebrate',
+        );
+        return { ok: true, order: confirmedOrder, deduplicated };
+      } catch (err) {
+        let message = 'تعذّر إرسال الطلب إلى الصيدلية. لم يتم اعتماد الطلب، يرجى المحاولة مرة أخرى.';
+        let code = 'REQUEST_FAILED';
+        if (err instanceof ApiClientError) {
+          code = err.code;
+          if (err.code === 'INSUFFICIENT_STOCK') {
+            message = `الكمية المطلوبة غير متوفرة حالياً في المخزون. (${err.message})`;
+          } else if (err.code === 'CONFLICT') {
+            message = `أحد المنتجات غير متاح حالياً أو حدث تعارض في الطلب. (${err.message})`;
+          } else if (err.code === 'NOT_FOUND') {
+            message = 'أحد المنتجات المطلوبة لم يعد متوفراً. يرجى تحديث السلة والمحاولة مجدداً.';
+          } else if (err.code === 'RATE_LIMITED') {
+            message = 'تم إرسال عدة محاولات متتالية. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
+          } else if (err.code === 'VALIDATION_ERROR') {
+            message = `يرجى مراجعة بيانات الطلب المدخلة. (${err.message})`;
+          } else if (err.code === 'BACKEND_UNAVAILABLE') {
+            message = 'خدمة استقبال الطلبات غير متاحة حالياً. يمكنك إرسال الطلب عبر واتساب أو المحاولة لاحقاً.';
+          } else if (err.message) {
+            message = err.message;
+          }
+        }
+        notify(message, 'warning');
+        return { ok: false, message, code };
       }
-      if (earnedPts > 0) {
-        setLoyaltyTransactions((prev) => [
-          {
-            id: `ltx-e-${Date.now() + 1}`,
-            date: new Date().toISOString().split('T')[0],
-            type: 'earn',
-            points: earnedPts,
-            descriptionAr: `نقاط مكتسبة من الطلب ${orderNum}`,
-            orderNumber: orderNum,
-          },
-          ...prev,
-        ]);
-      }
-
-      // Decrease demo stock & log movements
-      const nowDate = new Date().toISOString().split('T')[0];
-      const newMovements: StockMovement[] = [];
-      setProducts((prev) =>
-        prev.map((prod) => {
-          const ordered = calc.lines.find((l) => l.product.id === prod.id);
-          if (!ordered) return prod;
-          newMovements.push({
-            id: `mov-${Date.now()}-${prod.id}`,
-            productId: prod.id,
-            productNameAr: prod.nameAr,
-            type: 'out',
-            quantity: ordered.quantity,
-            batchNumber: prod.batchNumber,
-            reason: `طلب تجريبي رقم ${orderNum}`,
-            date: nowDate,
-          });
-          return {
-            ...prod,
-            stock: Math.max(0, prod.stock - ordered.quantity),
-            soldCount: prod.soldCount + ordered.quantity,
-          };
-        }),
-      );
-      if (newMovements.length > 0) {
-        setMovements((prev) => [...newMovements, ...prev]);
-      }
-
-      setCart([]);
-      pushCustomerNotification({
-        titleAr: `تم تسجيل طلبك ${orderNum}`,
-        messageAr:
-          earnedPts > 0
-            ? `اكتسبت ${earnedPts} نقطة ولاء تجريبية من هذا الطلب.`
-            : 'يمكنك متابعة حالة طلبك من صفحة طلباتي.',
-        tone: earnedPts > 0 ? 'loyalty' : 'order',
-      });
-      notify(
-        earnedPts > 0
-          ? `تم تسجيل الطلب ${orderNum} واكتسبت ${earnedPts} نقطة ولاء!`
-          : `تم تسجيل الطلب التجريبي بنجاح (${orderNum}).`,
-        'celebrate',
-      );
-      return newOrder;
     },
     [
       cart,
       products,
-      promotions,
+      offers,
+      syncedPromotionsConfig,
       settings,
-      loyaltySnapshot.validOrderCount,
-      loyaltySnapshot.tier,
-      loyaltySnapshot.balance,
-      loyaltyConfig,
-      orders.length,
       notify,
       pushCustomerNotification,
     ],
@@ -1425,7 +1477,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         bonusPoints: prev.bonusPoints > 0 ? prev.bonusPoints : 25,
         createdAt: new Date().toISOString().split('T')[0],
       }));
-      notify('تم إنشاء وتفعيل ملف العميل التجريبي محلياً.', 'success');
+      notify('تم إنشاء وتفعيل ملف العميل محلياً.', 'success');
     },
     [notify],
   );
@@ -1440,10 +1492,10 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setCustomerProfile((prev) => ({
         ...prev,
         phone: clean,
-        name: prev.name === 'عميل تجريبي' ? `عميل البسمة (${clean.slice(-4)})` : prev.name,
+        name: !prev.name || prev.name === 'عميل تجريبي' ? `عميل البسمة (${clean.slice(-4)})` : prev.name,
         loggedIn: true,
       }));
-      notify('تم الدخول إلى الملف التجريبي المحلي بنجاح.', 'success');
+      notify('تم تسجيل الدخول بنجاح.', 'success');
       return true;
     },
     [notify],
@@ -1451,13 +1503,13 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
   const logoutDemoCustomer = useCallback(() => {
     setCustomerProfile((prev) => ({...prev, loggedIn: false}));
-    notify('تم تسجيل الخروج من الملف التجريبي.', 'info');
+    notify('تم تسجيل الخروج من ملف العميل.', 'info');
   }, [notify]);
 
   const updateCustomerProfile = useCallback(
     (patch: Partial<CustomerProfile>) => {
       setCustomerProfile((prev) => ({...prev, ...patch}));
-      notify('تم حفظ تفضيلات وبيانات الملف التجريبي.', 'success');
+      notify('تم حفظ تفضيلات وبيانات ملف العميل.', 'success');
     },
     [notify],
   );
@@ -1479,7 +1531,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
           ),
         );
       }
-      notify('تم إرسال استفسارك إلى سجل الإدارة التجريبي بنجاح.', 'success');
+      notify('تم إرسال استفسارك إلى سجل الإدارة بنجاح.', 'success');
     },
     [notify],
   );
@@ -2015,6 +2067,14 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [notify],
   );
 
+  const saveTopNavItems = useCallback(
+    (next: TopNavItemConfig[]) => {
+      setTopNavItems(next.map((item, idx) => ({...item, order: idx + 1})));
+      notify('تم حفظ عناصر شريط التنقل العلوي.', 'success');
+    },
+    [notify],
+  );
+
   const updateLoyaltyConfig = useCallback(
     (next: LoyaltyConfig) => {
       setLoyaltyConfig(next);
@@ -2154,6 +2214,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setBanners(fresh.banners);
     setGalleryItems(fresh.gallery);
     setHomeSections(fresh.homeSections);
+    setTopNavItems(fresh.topNavItems);
     setOrders(fresh.orders);
     setMovements(fresh.movements);
     setRequests(fresh.requests);
@@ -2167,7 +2228,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setCart(fresh.cart);
     setFavorites(fresh.favorites);
     setShoppingModeState(fresh.shoppingMode);
-    notify('تمت استعادة البيانات التجريبية الافتراضية بنجاح.', 'success');
+    notify('تمت إعادة ضبط البيانات المحلية بنجاح.', 'success');
   }, [notify]);
 
   const value: PharmacyContextValue = {
@@ -2188,10 +2249,12 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     categories,
     brands,
     promotions,
+    syncedPromotionsConfig,
     offers,
     banners,
     galleryItems,
     homeSections,
+    topNavItems,
     orders,
     movements,
     requests,
@@ -2264,6 +2327,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     archiveGalleryItem,
     restoreGalleryItem,
     saveHomeSections,
+    saveTopNavItems,
     updateLoyaltyConfig,
     saveOffer,
     deleteOffer,

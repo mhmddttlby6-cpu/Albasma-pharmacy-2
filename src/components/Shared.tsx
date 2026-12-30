@@ -103,12 +103,14 @@ export function ProductImage({
   src,
   alt,
   focal = 'center center',
+  fit = 'cover',
   className = '',
   fallbackTitle,
 }: {
   src: string;
   alt: string;
   focal?: string;
+  fit?: 'cover' | 'contain';
   className?: string;
   fallbackTitle?: string;
 }) {
@@ -121,10 +123,10 @@ export function ProductImage({
   if (!src || failed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#EDF5F9] to-[#E6F4EF] text-[#1D6F8A] p-4 text-center ${className}`}
+        className={`flex flex-col items-center justify-center bg-[#F4F7FA] text-[#1D6F8A] p-3 text-center ${className}`}
       >
-        <Package className="w-8 h-8 mb-2 opacity-75" strokeWidth={1.5} />
-        <span className="text-xs font-medium text-[#536878] line-clamp-2">{fallbackTitle || alt}</span>
+        <Package className="w-7 h-7 mb-1.5 opacity-60" strokeWidth={1.5} />
+        <span className="text-[11px] font-medium text-[#6C808F] line-clamp-2">{fallbackTitle || alt}</span>
       </div>
     );
   }
@@ -136,7 +138,7 @@ export function ProductImage({
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       style={{objectPosition: focal}}
-      className={`object-cover ${className}`}
+      className={`${fit === 'contain' ? 'object-contain' : 'object-cover'} ${className}`}
       loading="lazy"
     />
   );
@@ -297,13 +299,16 @@ export function ToastContainer({
 
 export function SkeletonCard() {
   return (
-    <div className="bg-white rounded-2xl border border-[#DCE7EE] overflow-hidden">
-      <div className="aspect-[4/3] skeleton-shimmer" />
-      <div className="p-4 space-y-3">
-        <div className="h-3 w-24 rounded skeleton-shimmer" />
-        <div className="h-4 w-4/5 rounded skeleton-shimmer" />
-        <div className="h-4 w-1/3 rounded skeleton-shimmer" />
-        <div className="h-9 w-full rounded-lg skeleton-shimmer mt-2" />
+    <div className="bg-white rounded-xl border border-[#E2EBF0] overflow-hidden flex flex-col">
+      <div className="aspect-square skeleton-shimmer" />
+      <div className="p-2.5 sm:p-3 space-y-2">
+        <div className="h-2.5 w-14 rounded skeleton-shimmer" />
+        <div className="h-3.5 w-4/5 rounded skeleton-shimmer" />
+        <div className="h-3 w-1/2 rounded skeleton-shimmer" />
+        <div className="flex items-center justify-between pt-2 border-t border-[#F0F4F7]">
+          <div className="h-4 w-14 rounded skeleton-shimmer" />
+          <div className="h-8 w-16 rounded-lg skeleton-shimmer" />
+        </div>
       </div>
     </div>
   );

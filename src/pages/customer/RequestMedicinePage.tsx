@@ -65,7 +65,7 @@ export function RequestMedicinePage() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'أرسل اسم المنتج المطلوب ليتم مراجعة توفره. لا ترفع أو تدخل بيانات مرضية حساسة في هذه النسخة التجريبية.'
+            ? 'أرسل اسم المنتج المطلوب ليتم مراجعة توفره. يُرجى عدم إدخال بيانات مرضية حساسة.'
             : 'Submit the name of an unavailable product. Do not share sensitive patient or prescription data.'}
         </p>
       </div>
@@ -80,8 +80,8 @@ export function RequestMedicinePage() {
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[#A66316]" />
             <span>
               {isRtl
-                ? 'نموذج تجريبي محفوظ محلياً في متصفحك. يُرجى استخدام أسماء تجارية عامة فقط دون إدخال تفاصيل وصفات طبية خاصة.'
-                : 'Demo form stored in localStorage only. Do not submit confidential medical or prescription information.'}
+                ? 'يُرجى استخدام أسماء تجارية عامة فقط دون إدخال تفاصيل وصفات طبية خاصة.'
+                : 'Please use general product names only and avoid submitting confidential medical or prescription information.'}
             </span>
           </div>
 
@@ -180,7 +180,7 @@ export function RequestMedicinePage() {
               type="submit"
               className="flex-1 py-3 px-5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold transition-colors whitespace-nowrap"
             >
-              {isRtl ? 'حفظ الطلب محلياً' : 'Submit Demo Request'}
+              {isRtl ? 'إرسال الطلب' : 'Submit Request'}
             </button>
             {whatsappUrl && (
               <a
@@ -199,7 +199,7 @@ export function RequestMedicinePage() {
         {/* Recent local requests */}
         <aside className="lg:col-span-5 bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6">
           <h2 className="text-base font-semibold text-[#1E3140] mb-4">
-            {isRtl ? 'الطلبات المحفوظة مؤخراً' : 'Recent Demo Requests'}
+            {isRtl ? 'الطلبات المسجلة مؤخراً' : 'Recent Requests'}
           </h2>
           {requests.length === 0 ? (
             <p className="text-sm text-[#6C808F]">{isRtl ? 'لا توجد طلبات مسجلة بعد.' : 'No requests yet.'}</p>

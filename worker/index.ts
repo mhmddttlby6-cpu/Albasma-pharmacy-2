@@ -6,8 +6,12 @@ import {
   createSessionToken,
   getAuthConfigStatus,
   isLoginRateLimited,
+  isOrderBurstLimited,
+  isOrderRateLimited,
   isUploadRateLimited,
   recordFailedLogin,
+  recordOrderAttempt,
+  recordOrderBurstAttempt,
   recordUploadAttempt,
   requireAdminSession,
   verifyCsrfRequest,
@@ -28,6 +32,7 @@ import {
   validateMediaUploadPayload,
   validateOfferPayload,
   validateProductPayload,
+  validatePublicOrderPayload,
   validateSettingEntry,
   validateStockAdjustment,
 } from './validation';
@@ -39,6 +44,7 @@ const ALLOWED_APPS_SCRIPT_HOSTS = new Set<string>([
 
 const MAX_REDIRECTS = 3;
 const APPS_SCRIPT_TIMEOUT_MS = 8000;
+const APPS_SCRIPT_ORDER_TIMEOUT_MS = 25000; // Strictly above Apps Script ORDER_LOCK_TIMEOUT_MS (8000ms)
 const APPS_SCRIPT_MEDIA_TIMEOUT_MS = 25000; // Allow Drive cold start + file write
 const MAX_UPSTREAM_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_SHARED_KEY_LENGTH = 16;
@@ -848,7 +854,81 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     }
   }
 
-  // 3. Public read-only storefront proxy routes backed by apps-script/Code.gs doGet(e)
+  // 3. Public order creation endpoint (validated, rate-limited, server-side pricing in Apps Script)
+  if (pathname === '/api/orders') {
+    if (request.method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+    }
+    if (isOrderBurstLimited(request) || isOrderRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many order submissions. Please wait a few minutes and try again.');
+    }
+    recordOrderBurstAttempt(request);
+    try {
+      const payload = validatePublicOrderPayload(await parseRequestJsonBody(request, 32768));
+      const upstream = await callAppsScriptPost<{
+        id?: string;
+        status?: string;
+        subtotal?: number;
+        discountTotal?: number;
+        deliveryFee?: number;
+        total?: number;
+        appliedPromotions?: Array<{
+          id: string;
+          nameAr: string;
+          savings: number;
+          type: string;
+        }>;
+        itemCount?: number;
+        items?: Array<{
+          id: string;
+          orderId: string;
+          productId: string;
+          productName: string;
+          quantity: number;
+          price: number;
+          subtotal: number;
+        }>;
+        createdAt?: string;
+        deduplicated?: boolean;
+      }>(env, {
+        section: 'orders',
+        op: 'create',
+        payload: payload as unknown as Record<string, unknown>,
+      }, { timeoutMs: APPS_SCRIPT_ORDER_TIMEOUT_MS });
+
+      if (!upstream.ok) {
+        const mapped = mapAdminUpstreamResponse(upstream);
+        // Do not burn the per-IP order quota on temporary upstream failures.
+        if (mapped.status < 500) {
+          recordOrderAttempt(request);
+        }
+        return mapped;
+      }
+
+      // Only count accepted non-deduplicated submissions against the main order quota.
+      if (!upstream.data?.deduplicated) {
+        recordOrderAttempt(request);
+      }
+      const status = upstream.data?.deduplicated ? 200 : 201;
+      return jsonResponse(upstream, status, 'no-store');
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        console.error('[worker-orders]', err.code);
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      console.error('[worker-orders]', 'INTERNAL_ERROR');
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unable to submit order right now.');
+    }
+  }
+
+  // 4. Public read-only storefront proxy routes backed by apps-script/Code.gs doGet(e)
   if (Object.prototype.hasOwnProperty.call(PUBLIC_GET_ROUTES, pathname)) {
     if (request.method !== 'GET') {
       return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');

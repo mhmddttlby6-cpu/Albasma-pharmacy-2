@@ -243,6 +243,46 @@ export interface HomeSectionConfig {
   selectedProductIds?: string[];
 }
 
+export type TopNavTargetRoute =
+  | 'offers'
+  | 'discounts'
+  | 'bundles'
+  | 'events'
+  | 'seasonal'
+  | 'brands'
+  | 'shop'
+  | 'request'
+  | 'info';
+
+export type TopNavIconName =
+  | 'tag'
+  | 'percent'
+  | 'package'
+  | 'calendar'
+  | 'sparkles'
+  | 'award'
+  | 'grid'
+  | 'pill'
+  | 'info'
+  | 'heart'
+  | 'user'
+  | 'megaphone'
+  | 'star'
+  | 'gift';
+
+export type TopNavTone = 'blue' | 'mint' | 'teal' | 'slate' | 'amber';
+
+export interface TopNavItemConfig {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  target: TopNavTargetRoute;
+  iconName: TopNavIconName;
+  tone: TopNavTone;
+  visible: boolean;
+  order: number;
+}
+
 export type LoyaltyTierId = 'bronze' | 'silver' | 'gold';
 
 export interface LoyaltyConfig {
@@ -342,7 +382,7 @@ export interface Order {
   deliveryFee: number;
   total: number;
   status: OrderStatus;
-  isDemo: true;
+  isDemo: boolean;
 }
 
 export interface MedicineRequest {
@@ -399,6 +439,10 @@ export interface DataSourceConfig {
 export type CustomerRoute =
   | 'home'
   | 'shop'
+  | 'offers'
+  | 'discounts'
+  | 'bundles'
+  | 'events'
   | 'brands'
   | 'brand'
   | 'product'

@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {RotateCcw, Search, SlidersHorizontal, X} from 'lucide-react';
+import {LayoutGrid, RotateCcw, Search, SlidersHorizontal, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {TargetAudience} from '../../types/pharmacy';
 import {
@@ -11,7 +11,7 @@ import {
 import {getStockState} from '../../utils/format';
 import {resolveProductPrice} from '../../utils/promotionsEngine';
 import {ProductCard} from '../../components/ProductCard';
-import {SkeletonCard} from '../../components/Shared';
+import {CategoryImage, SkeletonCard} from '../../components/Shared';
 
 const PAGE_SIZE = 12;
 
@@ -156,6 +156,12 @@ export function CatalogPage() {
     onlyOffers ||
     onlyInStock;
 
+  const activeFilterCount =
+    (audienceFilter !== 'all' ? 1 : 0) +
+    (selectedBrand !== 'all' ? 1 : 0) +
+    (onlyOffers ? 1 : 0) +
+    (onlyInStock ? 1 : 0);
+
   const resetFilters = () => {
     setSearch('');
     setAudienceFilter('all');
@@ -168,24 +174,26 @@ export function CatalogPage() {
     setVisibleCount(PAGE_SIZE);
   };
 
+  const selectCategory = (catId: string) => {
+    setSelectedCategory(catId);
+    setSelectedSubcategory('all');
+    setVisibleCount(PAGE_SIZE);
+  };
+
   const FiltersPanel = (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
-        <h3 className="text-sm font-bold text-[#1E3140] mb-3">
+        <h3 className="text-sm font-bold text-[#1E3140] mb-2.5">
           {isRtl ? 'الأقسام الرئيسية والفرعية' : 'Categories'}
         </h3>
         <div className="space-y-1">
           <button
             type="button"
-            onClick={() => {
-              setSelectedCategory('all');
-              setSelectedSubcategory('all');
-              setVisibleCount(PAGE_SIZE);
-            }}
+            onClick={() => selectCategory('all')}
             className={`w-full text-start px-3 py-2 rounded-lg text-sm transition-colors flex items-center justify-between ${
               selectedCategory === 'all'
-                ? 'bg-[#E5F1F6] text-[#1D6F8A] font-bold'
-                : 'text-[#536878] hover:bg-[#EDF5F9]'
+                ? 'bg-[var(--theme-soft)] text-[var(--theme-primary)] font-bold'
+                : 'text-[#536878] hover:bg-[#F4F7FA]'
             }`}
           >
             <span>{isRtl ? 'جميع المنتجات' : 'All Products'}</span>
@@ -202,28 +210,27 @@ export function CatalogPage() {
               <div key={cat.id}>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSelectedCategory(cat.id);
-                    setSelectedSubcategory('all');
-                    setVisibleCount(PAGE_SIZE);
-                  }}
+                  onClick={() => selectCategory(cat.id)}
                   className={`w-full text-start px-3 py-2 rounded-lg text-sm transition-colors flex items-center justify-between ${
                     active
-                      ? 'bg-[#E5F1F6] text-[#1D6F8A] font-bold'
-                      : 'text-[#536878] hover:bg-[#EDF5F9]'
+                      ? 'bg-[var(--theme-soft)] text-[var(--theme-primary)] font-bold'
+                      : 'text-[#536878] hover:bg-[#F4F7FA]'
                   }`}
                 >
                   <span className="truncate">{isRtl ? cat.nameAr : cat.nameEn}</span>
                   <span className="text-xs tabular-nums opacity-75">{count}</span>
                 </button>
                 {active && cat.subcategories.length > 0 && (
-                  <div className="mt-1 ms-3 ps-3 border-s border-[#DCE7EE] space-y-0.5 max-h-60 overflow-y-auto">
+                  <div className="mt-1 ms-3 ps-3 border-s border-[#E2EBF0] space-y-0.5 max-h-60 overflow-y-auto">
                     <button
                       type="button"
-                      onClick={() => setSelectedSubcategory('all')}
+                      onClick={() => {
+                        setSelectedSubcategory('all');
+                        setVisibleCount(PAGE_SIZE);
+                      }}
                       className={`w-full text-start px-2.5 py-1.5 rounded-md text-xs ${
                         selectedSubcategory === 'all'
-                          ? 'text-[#267E66] font-bold bg-[#EAF6F2]'
+                          ? 'text-[var(--theme-accent)] font-bold bg-[var(--theme-accent-soft)]'
                           : 'text-[#6C808F] hover:text-[#1E3140]'
                       }`}
                     >
@@ -233,10 +240,13 @@ export function CatalogPage() {
                       <button
                         key={sub.id}
                         type="button"
-                        onClick={() => setSelectedSubcategory(sub.id)}
+                        onClick={() => {
+                          setSelectedSubcategory(sub.id);
+                          setVisibleCount(PAGE_SIZE);
+                        }}
                         className={`w-full text-start px-2.5 py-1.5 rounded-md text-xs ${
                           selectedSubcategory === sub.id
-                            ? 'text-[#267E66] font-bold bg-[#EAF6F2]'
+                            ? 'text-[var(--theme-accent)] font-bold bg-[var(--theme-accent-soft)]'
                             : 'text-[#6C808F] hover:text-[#1E3140]'
                         }`}
                       >
@@ -251,7 +261,7 @@ export function CatalogPage() {
         </div>
       </div>
 
-      <div className="pt-4 border-t border-[#EDF3F7]">
+      <div className="pt-4 border-t border-[#EFF4F7]">
         <label className="block text-sm font-bold text-[#1E3140] mb-2">
           {isRtl ? 'العلامة التجارية' : 'Brand'}
         </label>
@@ -261,7 +271,7 @@ export function CatalogPage() {
             setSelectedBrand(e.target.value);
             setVisibleCount(PAGE_SIZE);
           }}
-          className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-sm text-[#1E3140]"
+          className="w-full px-3 py-2 rounded-lg border border-[#E2EBF0] bg-[#F6F9FB] text-sm text-[#1E3140] focus:border-[var(--theme-primary)] focus:outline-none"
         >
           <option value="all">{isRtl ? 'جميع العلامات التجارية' : 'All Brands'}</option>
           {brands.filter((b) => b.active).map((b) => (
@@ -272,7 +282,7 @@ export function CatalogPage() {
         </select>
       </div>
 
-      <div className="pt-4 border-t border-[#EDF3F7] space-y-3">
+      <div className="pt-4 border-t border-[#EFF4F7] space-y-3">
         <label className="flex items-center gap-2.5 cursor-pointer text-sm text-[#354B5C]">
           <input
             type="checkbox"
@@ -303,7 +313,7 @@ export function CatalogPage() {
         <button
           type="button"
           onClick={resetFilters}
-          className="btn-press w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#EDF5F9] hover:bg-[#DFEEF5] text-sm font-semibold text-[#1D6F8A]"
+          className="btn-press w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#EFF5F9] hover:bg-[#E2EEF4] text-sm font-semibold text-[var(--theme-primary)]"
         >
           <RotateCcw className="w-4 h-4" />
           <span>{isRtl ? 'إعادة ضبط الفلاتر' : 'Reset Filters'}</span>
@@ -313,261 +323,378 @@ export function CatalogPage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
-      {/* Header */}
-      <div className="mb-5">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140]">
-          {activeCategoryObj
-            ? isRtl
-              ? activeCategoryObj.nameAr
-              : activeCategoryObj.nameEn
-            : onlyOffers
-            ? isRtl
-              ? 'العروض والتخفيضات النشطة'
-              : 'Active Offers'
-            : isRtl
-            ? 'الأقسام وكتالوج المنتجات'
-            : 'Categories & Catalog'}
-        </h1>
-        <p className="text-sm text-[#6C808F] mt-1">
-          {activeCategoryObj
-            ? isRtl
-              ? activeCategoryObj.descriptionAr
-              : activeCategoryObj.descriptionEn
-            : isRtl
-            ? 'تصفح 8 أقسام رئيسية بتصنيفات فرعية دقيقة وبحث سريع.'
-            : 'Browse 8 hierarchical categories and subcategories.'}
-        </p>
-
-        {/* Subcategory quick chips when inside a category */}
-        {activeCategoryObj && activeCategoryObj.subcategories.length > 0 && (
-          <div className="mt-4 flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-            <button
-              type="button"
-              onClick={() => setSelectedSubcategory('all')}
-              className={`btn-press px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 ${
-                selectedSubcategory === 'all'
-                  ? 'bg-[#267E66] text-white border-[#267E66]'
-                  : 'bg-white text-[#536878] border-[#DCE7EE]'
-              }`}
-            >
-              {isRtl ? 'الكل' : 'All'}
-            </button>
-            {activeCategoryObj.subcategories.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => setSelectedSubcategory(sub.id)}
-                className={`btn-press px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 ${
-                  selectedSubcategory === sub.id
-                    ? 'bg-[#267E66] text-white border-[#267E66]'
-                    : 'bg-white text-[#536878] border-[#DCE7EE]'
-                }`}
-              >
-                {isRtl ? sub.nameAr : sub.nameEn}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Toolbar */}
-      <div className="space-y-3 mb-6">
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="flex-1 flex items-center bg-white border border-[var(--theme-border-tint)] focus-within:border-[var(--theme-primary)] rounded-xl px-3">
-            <Search className="w-4 h-4 text-[#6C808F] shrink-0" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setVisibleCount(PAGE_SIZE);
-              }}
-              placeholder={
-                isRtl
-                  ? 'ابحث باسم المنتج، الوصف، القسم، المواصفات، أو الكلمات المفتاحية...'
-                  : 'Search name, description, category, attributes, or keywords...'
-              }
-              className="w-full py-2.5 px-2.5 text-sm bg-transparent focus:outline-none"
-            />
-            {search && (
-              <button type="button" onClick={() => setSearch('')} className="text-[#6C808F]">
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
+    <div>
+      {/* 1. Sticky Prominent Search Bar directly under header */}
+      <div className="sticky top-14 sm:top-16 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EBF0]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5">
           <div className="flex items-center gap-2">
+            <div className="flex-1 flex items-center bg-[#F4F7FA] border border-[#DCE6EC] focus-within:border-[var(--theme-primary)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--theme-primary)]/15 rounded-full ps-3.5 pe-2 h-11 transition-colors min-w-0">
+              <Search className="w-4.5 h-4.5 text-[#6C808F] shrink-0" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                placeholder={isRtl ? 'ابحث عن دواء أو منتج...' : 'Search for a medicine or product...'}
+                aria-label={isRtl ? 'ابحث عن دواء أو منتج' : 'Search products'}
+                className="flex-1 bg-transparent text-sm text-[#1E3140] placeholder:text-[#788D9B] px-2.5 py-2 focus:outline-none min-w-0"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className="p-1.5 text-[#6C808F] hover:text-[#1E3140]"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setMobileFiltersOpen(true)}
-              className="btn-press lg:hidden inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[var(--theme-border-tint)] text-sm font-semibold text-[#1E3140]"
+              className="btn-press lg:hidden relative inline-flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-full bg-white border border-[#E2EBF0] text-xs font-bold text-[#1E3140] shrink-0"
+              aria-label={isRtl ? 'تصفية المنتجات' : 'Filter products'}
             >
               <SlidersHorizontal className="w-4 h-4 text-[var(--theme-primary)]" />
-              <span>{isRtl ? 'تصفية' : 'Filters'}</span>
+              <span className="hidden sm:inline">{isRtl ? 'تصفية' : 'Filter'}</span>
+              {activeFilterCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--theme-primary)] text-white text-[10px] font-bold tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
             </button>
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-              className="px-3.5 py-2.5 rounded-xl bg-white border border-[var(--theme-border-tint)] text-sm font-semibold text-[#1E3140]"
-            >
-              <option value="featured">{isRtl ? 'الترتيب: الأعلى صلة / المميزة' : 'Sort: Relevance / Featured'}</option>
-              <option value="popular">{isRtl ? 'الترتيب: الأكثر مبيعاً' : 'Sort: Popular'}</option>
-              <option value="newest">{isRtl ? 'الترتيب: الأحدث' : 'Sort: Newest'}</option>
-              <option value="price-asc">{isRtl ? 'السعر: من الأقل للأعلى' : 'Price: Low to High'}</option>
-              <option value="price-desc">{isRtl ? 'السعر: من الأعلى للأقل' : 'Price: High to Low'}</option>
-              <option value="name">{isRtl ? 'الترتيب: حسب الاسم' : 'Sort: Name'}</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Shopping Mode Filter & Suggested Arabic Searches */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {(
-              [
-                {id: 'all', label: isRtl ? 'الكل' : 'All'},
-                {
-                  id: 'mode',
-                  label: isRtl
-                    ? `حسب وضعي (${shoppingMode === 'women' ? 'النساء' : 'الرجال'})`
-                    : `My Mode (${shoppingMode})`,
-                },
-                {id: 'men', label: isRtl ? AUDIENCE_LABELS.men.ar : AUDIENCE_LABELS.men.en},
-                {id: 'women', label: isRtl ? AUDIENCE_LABELS.women.ar : AUDIENCE_LABELS.women.en},
-                {id: 'shared', label: isRtl ? AUDIENCE_LABELS.shared.ar : AUDIENCE_LABELS.shared.en},
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setAudienceFilter(opt.id);
-                  setVisibleCount(PAGE_SIZE);
-                }}
-                className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
-                  audienceFilter === opt.id
-                    ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)]'
-                    : 'bg-white text-[#536878] border-[var(--theme-border-tint)] hover:bg-[var(--theme-soft)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <span className="hidden sm:inline text-[#C3D5E0]">|</span>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] font-semibold text-[#6C808F] whitespace-nowrap">
-              {isRtl ? 'بحث مقترح:' : 'Suggestions:'}
-            </span>
-            {SUGGESTED_SEARCH_QUERIES.map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => {
-                  setSearch(q);
-                  setVisibleCount(PAGE_SIZE);
-                }}
-                className="btn-press px-2.5 py-1 rounded-lg bg-[var(--theme-soft)] text-[#354B5C] hover:text-[var(--theme-primary)] text-[11px] font-semibold whitespace-nowrap shrink-0"
-              >
-                {q}
-              </button>
-            ))}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <aside className="hidden lg:block lg:col-span-3 bg-white rounded-2xl border border-[#DCE7EE] p-5 sticky top-24">
-          {FiltersPanel}
-        </aside>
+      {/* 2. Horizontal Scrollable Real-Category Strip */}
+      <section
+        className="bg-white border-b border-[#E2EBF0]"
+        aria-label={isRtl ? 'الأقسام الرئيسية' : 'Main categories'}
+      >
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3">
+          <div className="flex items-start gap-3 sm:gap-5 overflow-x-auto no-scrollbar pb-0.5">
+            <button
+              type="button"
+              onClick={() => selectCategory('all')}
+              className="btn-press group flex flex-col items-center gap-1.5 w-[64px] sm:w-[74px] shrink-0 focus-visible:outline-none"
+            >
+              <div
+                className={`w-13 h-13 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center transition-all border ${
+                  selectedCategory === 'all'
+                    ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)] shadow-sm'
+                    : 'bg-[#F4F7FA] text-[#536878] border-[#E2EBF0] group-hover:border-[var(--theme-primary)]/40'
+                }`}
+              >
+                <LayoutGrid className="w-5 h-5" />
+              </div>
+              <span
+                className={`text-[11px] sm:text-xs leading-tight text-center line-clamp-2 ${
+                  selectedCategory === 'all'
+                    ? 'font-extrabold text-[var(--theme-primary)]'
+                    : 'font-semibold text-[#536878]'
+                }`}
+              >
+                {isRtl ? 'الكل' : 'All'}
+              </span>
+            </button>
 
-        <div className="lg:col-span-9">
-          <div className="flex items-center justify-between text-xs text-[#6C808F] mb-4">
-            <span className="tabular-nums">
-              {isRtl
-                ? `عرض ${displayedProducts.length} من أصل ${filteredProducts.length} منتج`
-                : `Showing ${displayedProducts.length} of ${filteredProducts.length}`}
-            </span>
-            {hasFilters && (
-              <button type="button" onClick={resetFilters} className="text-[#1D6F8A] font-semibold hover:underline">
-                {isRtl ? 'مسح الفلاتر' : 'Clear filters'}
-              </button>
-            )}
+            {activeCategories.map((cat) => {
+              const isSelected = selectedCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => selectCategory(cat.id)}
+                  className="btn-press group flex flex-col items-center gap-1.5 w-[64px] sm:w-[74px] shrink-0 focus-visible:outline-none"
+                >
+                  <div
+                    className={`rounded-2xl p-0.5 transition-all border-2 ${
+                      isSelected
+                        ? 'border-[var(--theme-primary)] bg-[var(--theme-soft)] shadow-xs'
+                        : 'border-transparent bg-transparent group-hover:border-[#CBD9E2]'
+                    }`}
+                  >
+                    <CategoryImage
+                      src={cat.image}
+                      alt={isRtl ? cat.nameAr : cat.nameEn}
+                      iconName={cat.iconName}
+                      accentTone={cat.accentTone}
+                      className="w-12 h-12 sm:w-13 sm:h-13 rounded-[14px]"
+                      iconClassName="w-5 h-5"
+                    />
+                  </div>
+                  <span
+                    className={`text-[11px] sm:text-xs leading-tight text-center line-clamp-2 ${
+                      isSelected
+                        ? 'font-extrabold text-[var(--theme-primary)]'
+                        : 'font-semibold text-[#536878]'
+                    }`}
+                  >
+                    {isRtl ? cat.nameAr : cat.nameEn}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          {isRouteLoading ? (
-            <div className="grid grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
-              {Array.from({length: 6}).map((_, i) => (
-                <SkeletonCard key={i} />
+          {/* 3. Compact Subcategory Row when a category is selected */}
+          {activeCategoryObj && activeCategoryObj.subcategories.length > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-[#EFF4F7] flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSubcategory('all');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 min-h-[34px] ${
+                  selectedSubcategory === 'all'
+                    ? 'bg-[var(--theme-accent)] text-white border-[var(--theme-accent)]'
+                    : 'bg-[#F6F9FB] text-[#536878] border-[#E2EBF0] hover:bg-[#EDF3F7]'
+                }`}
+              >
+                {isRtl ? 'كل الفرعي' : 'All'}
+              </button>
+              {activeCategoryObj.subcategories.map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubcategory(sub.id);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 min-h-[34px] ${
+                    selectedSubcategory === sub.id
+                      ? 'bg-[var(--theme-accent)] text-white border-[var(--theme-accent)]'
+                      : 'bg-[#F6F9FB] text-[#536878] border-[#E2EBF0] hover:bg-[#EDF3F7]'
+                  }`}
+                >
+                  {isRtl ? sub.nameAr : sub.nameEn}
+                </button>
               ))}
             </div>
-          ) : displayedProducts.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-[#DCE7EE] p-12 text-center">
-              <h3 className="text-lg font-bold text-[#1E3140]">
-                {isRtl ? 'لا توجد منتجات مطابقة' : 'No matching products'}
-              </h3>
-              <div className="flex flex-wrap justify-center gap-3 mt-5">
+          )}
+        </div>
+      </section>
+
+      {/* Main Catalog Area */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-7">
+        {/* Heading + compact sort & audience controls */}
+        <div className="flex flex-col gap-3 mb-5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[#1E3140] truncate">
+                {activeCategoryObj
+                  ? isRtl
+                    ? activeCategoryObj.nameAr
+                    : activeCategoryObj.nameEn
+                  : onlyOffers
+                  ? isRtl
+                    ? 'العروض والتخفيضات النشطة'
+                    : 'Active Offers'
+                  : isRtl
+                  ? 'الأقسام وكتالوج المنتجات'
+                  : 'Categories & Catalog'}
+              </h1>
+              {activeCategoryObj?.descriptionAr && (
+                <p className="text-xs sm:text-sm text-[#6C808F] mt-0.5 line-clamp-1">
+                  {isRtl ? activeCategoryObj.descriptionAr : activeCategoryObj.descriptionEn}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                aria-label={isRtl ? 'ترتيب المنتجات' : 'Sort products'}
+                className="h-9 px-3 rounded-lg bg-white border border-[#E2EBF0] text-xs sm:text-sm font-semibold text-[#1E3140] focus:border-[var(--theme-primary)] focus:outline-none"
+              >
+                <option value="featured">{isRtl ? 'الأعلى صلة / المميزة' : 'Relevance / Featured'}</option>
+                <option value="popular">{isRtl ? 'الأكثر مبيعاً' : 'Popular'}</option>
+                <option value="newest">{isRtl ? 'الأحدث' : 'Newest'}</option>
+                <option value="price-asc">{isRtl ? 'السعر: الأقل أولاً' : 'Price: Low to High'}</option>
+                <option value="price-desc">{isRtl ? 'السعر: الأعلى أولاً' : 'Price: High to Low'}</option>
+                <option value="name">{isRtl ? 'حسب الاسم' : 'Name'}</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Audience Filter & Suggested Arabic Searches */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  {id: 'all', label: isRtl ? 'الكل' : 'All'},
+                  {
+                    id: 'mode',
+                    label: isRtl
+                      ? `حسب وضعي (${shoppingMode === 'women' ? 'النساء' : 'الرجال'})`
+                      : `My Mode (${shoppingMode})`,
+                  },
+                  {id: 'men', label: isRtl ? AUDIENCE_LABELS.men.ar : AUDIENCE_LABELS.men.en},
+                  {id: 'women', label: isRtl ? AUDIENCE_LABELS.women.ar : AUDIENCE_LABELS.women.en},
+                  {id: 'shared', label: isRtl ? AUDIENCE_LABELS.shared.ar : AUDIENCE_LABELS.shared.en},
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setAudienceFilter(opt.id);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 ${
+                    audienceFilter === opt.id
+                      ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)]'
+                      : 'bg-white text-[#536878] border-[#E2EBF0] hover:bg-[var(--theme-soft)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <span className="hidden sm:inline text-[#CBD8E1]">|</span>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <span className="text-[11px] font-semibold text-[#6C808F] whitespace-nowrap">
+                {isRtl ? 'بحث مقترح:' : 'Suggestions:'}
+              </span>
+              {SUGGESTED_SEARCH_QUERIES.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => {
+                    setSearch(q);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className="btn-press px-2.5 py-1 rounded-lg bg-[#EFF5F9] text-[#354B5C] hover:text-[var(--theme-primary)] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          <aside className="hidden lg:block lg:col-span-3 bg-white rounded-2xl border border-[#E2EBF0] p-4 sticky top-[132px]">
+            {FiltersPanel}
+          </aside>
+
+          <div className="lg:col-span-9 min-w-0">
+            <div className="flex items-center justify-between text-xs text-[#6C808F] mb-3">
+              <span className="tabular-nums">
+                {isRtl
+                  ? `عرض ${displayedProducts.length} من أصل ${filteredProducts.length} منتج`
+                  : `Showing ${displayedProducts.length} of ${filteredProducts.length}`}
+              </span>
+              {hasFilters && (
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="btn-press px-4 py-2.5 rounded-xl bg-[#EDF5F9] text-sm font-semibold text-[#1D6F8A]"
+                  className="text-[var(--theme-primary)] font-semibold hover:underline"
                 >
-                  {isRtl ? 'إعادة ضبط الفلاتر' : 'Reset'}
+                  {isRtl ? 'مسح الفلاتر' : 'Clear filters'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => navigateCustomer('request')}
-                  className="btn-press px-4 py-2.5 rounded-xl bg-[#1D6F8A] text-sm font-semibold text-white"
-                >
-                  {isRtl ? 'طلب توفير منتج' : 'Request Product'}
-                </button>
-              </div>
+              )}
             </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
-                {displayedProducts.map((p) => (
-                  <ProductCard key={p.id} product={p} />
+
+            {isRouteLoading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5 lg:gap-4">
+                {Array.from({length: 8}).map((_, i) => (
+                  <SkeletonCard key={i} />
                 ))}
               </div>
-
-              {filteredProducts.length > visibleCount && (
-                <div className="mt-8 flex justify-center">
+            ) : displayedProducts.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#E2EBF0] p-8 sm:p-12 text-center">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EFF5F9] text-[var(--theme-primary)] flex items-center justify-center mb-3">
+                  <Search className="w-5 h-5" />
+                </div>
+                <h3 className="text-base sm:text-lg font-bold text-[#1E3140]">
+                  {isRtl ? 'لا توجد منتجات مطابقة' : 'No matching products'}
+                </h3>
+                <p className="text-xs sm:text-sm text-[#6C808F] mt-1 max-w-md mx-auto">
+                  {search.trim()
+                    ? isRtl
+                      ? `لم نعثر على نتائج مطابقة لعبارة «${search.trim()}». جرب تعديل البحث أو إزالة الفلاتر.`
+                      : `No results matched "${search.trim()}". Try editing your search or clearing filters.`
+                    : isRtl
+                    ? 'جرب اختيار قسم آخر أو إعادة ضبط الفلاتر لعرض جميع المنتجات.'
+                    : 'Try another category or reset filters to browse all products.'}
+                </p>
+                <div className="flex flex-wrap justify-center gap-2.5 mt-5">
                   <button
                     type="button"
-                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                    className="btn-press px-6 py-2.5 rounded-xl bg-white border border-[#C3D5E0] hover:bg-[#EDF5F9] text-sm font-bold text-[#1E3140]"
+                    onClick={resetFilters}
+                    className="btn-press px-4 py-2.5 rounded-xl bg-[#EFF5F9] hover:bg-[#E2EEF4] text-sm font-semibold text-[var(--theme-primary)] min-h-[44px]"
                   >
-                    {isRtl
-                      ? `عرض المزيد (${filteredProducts.length - visibleCount} متبقٍ)`
-                      : `Load More (${filteredProducts.length - visibleCount})`}
+                    {isRtl ? 'إعادة ضبط الفلاتر' : 'Reset'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateCustomer('request')}
+                    className="btn-press px-4 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-sm font-semibold text-white min-h-[44px]"
+                  >
+                    {isRtl ? 'طلب توفير منتج' : 'Request Product'}
                   </button>
                 </div>
-              )}
-            </>
-          )}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5 lg:gap-4">
+                  {displayedProducts.map((p) => (
+                    <ProductCard key={p.id} product={p} />
+                  ))}
+                </div>
+
+                {filteredProducts.length > visibleCount && (
+                  <div className="mt-7 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                      className="btn-press px-6 py-2.5 rounded-xl bg-white border border-[#DCE6EC] hover:bg-[#EFF5F9] text-sm font-bold text-[#1E3140] min-h-[44px]"
+                    >
+                      {isRtl
+                        ? `عرض المزيد (${filteredProducts.length - visibleCount} متبقٍ)`
+                        : `Load More (${filteredProducts.length - visibleCount})`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
       {mobileFiltersOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
           <div className="absolute inset-0 bg-[#1E3140]/35" onClick={() => setMobileFiltersOpen(false)} />
-          <div className="relative w-80 max-w-[85vw] bg-white h-full overflow-y-auto p-5 shadow-xl">
-            <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#DCE7EE]">
+          <div className="relative w-80 max-w-[86vw] bg-white h-full overflow-y-auto p-5 shadow-xl flex flex-col">
+            <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#E2EBF0]">
               <h2 className="text-base font-bold text-[#1E3140]">{isRtl ? 'تصفية المنتجات' : 'Filters'}</h2>
-              <button type="button" onClick={() => setMobileFiltersOpen(false)} className="p-1.5 rounded-lg hover:bg-[#EDF5F9]">
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-[#EFF5F9]"
+                aria-label="إغلاق"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {FiltersPanel}
+            <div className="flex-1">{FiltersPanel}</div>
             <button
               type="button"
               onClick={() => setMobileFiltersOpen(false)}
-              className="w-full mt-6 py-2.5 rounded-xl bg-[#1D6F8A] text-white text-sm font-bold"
+              className="btn-press w-full mt-5 py-3 rounded-xl bg-[var(--theme-primary)] text-white text-sm font-bold min-h-[44px]"
             >
               {isRtl ? `عرض النتائج (${filteredProducts.length})` : `Show Results (${filteredProducts.length})`}
             </button>

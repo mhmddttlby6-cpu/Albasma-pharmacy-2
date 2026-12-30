@@ -24,7 +24,7 @@ export function PromoCarousel({
 
   const activeMode = modeOverride ?? shoppingMode;
   const autoplay = autoplayOverride ?? settings.carouselAutoplay ?? true;
-  const intervalMs = Math.max(2000, Math.min(15000, intervalOverride ?? settings.carouselIntervalMs ?? 5000));
+  const intervalMs = Math.max(2000, Math.min(15000, intervalOverride ?? 2000));
 
   const activeBanners = useMemo(() => {
     const source = previewBanners ?? banners;
@@ -109,15 +109,10 @@ export function PromoCarousel({
   };
 
   const current = activeBanners[safeIndex];
-  const slideBgStyle =
-    current.accentTone === 'mint'
-      ? {background: 'linear-gradient(to left, var(--theme-accent-soft), #FFFFFF 70%)'}
-      : {background: 'linear-gradient(to left, var(--theme-soft), #FFFFFF 72%)'};
 
   return (
     <div
-      className="theme-transition relative rounded-2xl border border-[var(--theme-border-tint)] overflow-hidden shadow-xs"
-      style={slideBgStyle}
+      className="theme-transition relative rounded-2xl border border-[#DCE7EE] overflow-hidden shadow-xs bg-[#EAF3F8]"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onTouchStart={(e) => {
@@ -126,51 +121,56 @@ export function PromoCarousel({
       }}
       onTouchEnd={(e) => {
         swipe.onTouchEnd(e);
-        window.setTimeout(() => setPaused(false), 1800);
+        window.setTimeout(() => setPaused(false), 2200);
       }}
     >
       <div
         key={current.id}
         onClick={() => handleAction(current)}
-        className={`grid grid-cols-1 md:grid-cols-12 items-stretch min-h-[250px] md:min-h-[300px] ${
+        className={`relative w-full h-[200px] sm:h-[250px] md:h-[300px] overflow-hidden ${
           !isPreview ? 'cursor-pointer' : ''
         } ${isRtl ? 'page-slide-rtl' : 'page-slide-ltr'}`}
       >
-        <div className="md:col-span-6 p-6 sm:p-8 flex flex-col justify-center">
-          <h3 className="text-xl sm:text-2xl font-extrabold text-[#1E3140] leading-snug">
-            {isRtl ? current.titleAr : current.titleEn}
-          </h3>
-          <p className="text-sm sm:text-[15px] text-[#536878] mt-2.5 leading-relaxed max-w-xl">
-            {isRtl ? current.subtitleAr : current.subtitleEn}
-          </p>
-          <div className="mt-5">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleAction(current);
-              }}
-              className="btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-sm font-semibold"
-            >
-              <span>{isRtl ? current.ctaLabelAr : current.ctaLabelEn}</span>
-              <ArrowIcon className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
+        <ProductImage
+          src={current.image}
+          alt={isRtl ? current.titleAr : current.titleEn}
+          className="w-full h-full object-cover"
+        />
 
-        <div className="md:col-span-6 relative h-52 sm:h-60 md:h-auto overflow-hidden">
-          <ProductImage
-            src={current.image}
-            alt={isRtl ? current.titleAr : current.titleEn}
-            className="w-full h-full"
-          />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-t from-[#0F2433]/65 via-[#0F2433]/15 to-transparent"
+        />
+
+        <div className="absolute inset-x-0 bottom-0 px-4 sm:px-6 py-3 sm:py-4 bg-[#0F2433]/55 backdrop-blur-[4px] border-t border-white/15 flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+          <div className="min-w-0">
+            <h3 className="text-base sm:text-xl font-extrabold text-white leading-snug drop-shadow-xs line-clamp-1">
+              {isRtl ? current.titleAr : current.titleEn}
+            </h3>
+            {(isRtl ? current.subtitleAr : current.subtitleEn) && (
+              <p className="text-[11px] sm:text-sm text-white/90 mt-0.5 leading-snug max-w-2xl line-clamp-2">
+                {isRtl ? current.subtitleAr : current.subtitleEn}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleAction(current);
+            }}
+            className="btn-press self-start sm:self-end inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-white/95 hover:bg-white text-[#1E3140] text-xs sm:text-sm font-bold whitespace-nowrap shrink-0"
+          >
+            <span>{isRtl ? current.ctaLabelAr : current.ctaLabelEn}</span>
+            <ArrowIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          </button>
         </div>
       </div>
 
       {/* Slide indicators & navigation controls */}
       {count > 1 && (
-        <div className="absolute bottom-3 inset-x-4 flex items-center justify-between pointer-events-none">
-          <div className="flex items-center gap-1.5 pointer-events-auto bg-white/90 backdrop-blur-sm px-2.5 py-1.5 rounded-full border border-[var(--theme-border-tint)] shadow-xs">
+        <div className="absolute top-3 inset-x-3.5 flex items-center justify-between pointer-events-none">
+          <div className="flex items-center gap-1.5 pointer-events-auto bg-[#0F2433]/45 backdrop-blur-sm px-2.5 py-1.5 rounded-full border border-white/20">
             {activeBanners.map((b, i) => (
               <button
                 key={b.id}

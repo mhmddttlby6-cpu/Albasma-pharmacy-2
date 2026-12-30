@@ -46,6 +46,7 @@ export type AppsScriptPostOperation =
   | { section: 'settings'; op: 'list'; payload?: Record<string, never> }
   | { section: 'settings'; op: 'set'; payload: { key: string; value: unknown } }
   | { section: 'orders'; op: 'list'; payload?: Record<string, never> }
+  | { section: 'orders'; op: 'create'; payload: Record<string, unknown> }
   | { section: 'orderitems'; op: 'list'; payload?: { orderId?: string } }
   | { section: 'inventory'; op: 'adjustStock'; payload: { productId: string; delta: number } }
   | { section: 'media'; op: 'list'; payload?: { entityType?: string; entityId?: string } }

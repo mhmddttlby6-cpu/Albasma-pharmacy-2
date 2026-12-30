@@ -164,41 +164,53 @@ export function ProductDetailPage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-12">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-7 pb-24 md:pb-10 space-y-8 sm:space-y-10">
       <div>
         <button
           type="button"
           onClick={() => navigateCustomer('shop', category ? {filter: {categoryId: category.id}} : undefined)}
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#536878] hover:text-[#1D6F8A] mb-5"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#536878] hover:text-[var(--theme-primary)] mb-4"
         >
           <BackArrow className="w-4 h-4" />
           <span>{category ? (isRtl ? category.nameAr : category.nameEn) : isRtl ? 'الكتالوج' : 'Catalog'}</span>
         </button>
 
-        <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-8">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-            {/* Image Gallery */}
-            <div className="lg:col-span-6 space-y-3">
-              <div ref={imgRef} className="aspect-[4/3] rounded-2xl overflow-hidden bg-[#EDF5F9] border border-[#EDF3F7]">
+        <div className="bg-white rounded-2xl border border-[#E2EBF0] p-4 sm:p-6 lg:p-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-9 items-start">
+            {/* Image Gallery — neutral padded contain frame so packaging is never cropped or oversized */}
+            <div className="lg:col-span-5 space-y-2.5">
+              <div
+                ref={imgRef}
+                className="relative aspect-[4/3] sm:aspect-square max-h-[300px] sm:max-h-[360px] mx-auto w-full rounded-2xl overflow-hidden bg-[#F5F8FA] border border-[#EBF1F5] p-4 sm:p-6 flex items-center justify-center"
+              >
                 <ProductImage
                   src={gallery[selectedImg] || product.image}
                   alt={isRtl ? product.nameAr : product.nameEn}
                   focal={product.imageFocal}
+                  fit="contain"
                   className="w-full h-full"
                 />
+                {pricing.discountPercent > 0 && (
+                  <span className="absolute top-3 start-3 px-2 py-0.5 rounded-md bg-[var(--theme-accent)] text-white text-xs font-bold tabular-nums">
+                    -{pricing.discountPercent}%
+                  </span>
+                )}
               </div>
               {gallery.length > 1 && (
-                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar justify-center sm:justify-start">
                   {gallery.map((img, i) => (
                     <button
                       key={`${img}-${i}`}
                       type="button"
                       onClick={() => setSelectedImg(i)}
-                      className={`w-20 h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-colors ${
-                        i === selectedImg ? 'border-[#1D6F8A]' : 'border-[#DCE7EE] opacity-75 hover:opacity-100'
+                      aria-label={isRtl ? `عرض الصورة ${i + 1}` : `View image ${i + 1}`}
+                      className={`w-16 h-16 rounded-xl overflow-hidden border-2 shrink-0 bg-[#F5F8FA] p-1.5 transition-colors ${
+                        i === selectedImg
+                          ? 'border-[var(--theme-primary)]'
+                          : 'border-[#E2EBF0] opacity-75 hover:opacity-100'
                       }`}
                     >
-                      <ProductImage src={img} alt="" className="w-full h-full" />
+                      <ProductImage src={img} alt="" fit="contain" className="w-full h-full" />
                     </button>
                   ))}
                 </div>
@@ -206,12 +218,12 @@ export function ProductDetailPage() {
             </div>
 
             {/* Purchase Details */}
-            <div className="lg:col-span-6 flex flex-col">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#6C808F]">
+            <div className="lg:col-span-7 flex flex-col">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs text-[#6C808F]">
                 <button
                   type="button"
                   onClick={() => brandObj && navigateCustomer('brand', {brandId: brandObj.id})}
-                  className="font-bold text-[#1D6F8A] hover:underline"
+                  className="font-bold text-[var(--theme-primary)] hover:underline"
                 >
                   {product.brand}
                 </button>
@@ -234,25 +246,25 @@ export function ProductDetailPage() {
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{product.sku}</span>
+                <span className="font-mono tabular-nums text-[11px]">{product.sku}</span>
               </div>
 
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140] mt-2 leading-snug">
+              <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-[#1E3140] mt-2 leading-snug">
                 {isRtl ? product.nameAr : product.nameEn}
               </h1>
-              <p className="text-sm text-[#6C808F] mt-0.5">{isRtl ? product.nameEn : product.nameAr}</p>
+              <p className="text-xs sm:text-sm text-[#6C808F] mt-0.5">{isRtl ? product.nameEn : product.nameAr}</p>
 
               {/* Price & Discount */}
-              <div className="mt-5 flex flex-wrap items-baseline gap-3">
-                <span className="text-3xl font-extrabold text-[#1E3140] tabular-nums">
+              <div className="mt-4 flex flex-wrap items-baseline gap-2.5 sm:gap-3">
+                <span className="text-2xl sm:text-3xl font-extrabold text-[#1E3140] tabular-nums">
                   {cur(pricing.finalPrice)}
                 </span>
                 {pricing.discountAmount > 0 && (
                   <>
-                    <span className="text-base text-[#6C808F] line-through tabular-nums">
+                    <span className="text-sm sm:text-base text-[#788D9B] line-through tabular-nums">
                       {cur(pricing.originalPrice)}
                     </span>
-                    <span className="text-xs font-bold text-[#267E66] bg-[#EAF6F2] px-2.5 py-0.5 rounded-md tabular-nums">
+                    <span className="text-xs font-bold text-[#267E66] bg-[#EAF6F2] px-2 py-0.5 rounded-md tabular-nums">
                       -{pricing.discountPercent}%
                     </span>
                   </>
@@ -311,31 +323,57 @@ export function ProductDetailPage() {
               )}
 
               {/* Purchase controls */}
-              <div className="mt-6 pt-6 border-t border-[#EDF3F7] space-y-3">
+              <div className="mt-5 pt-5 border-t border-[#EFF4F7] space-y-3">
                 {stockState === 'out' ? (
-                  <button
-                    type="button"
-                    onClick={() => setInquiryOpen(true)}
-                    className="btn-press w-full py-3 px-5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
-                  >
-                    {isRtl ? 'اطلب توفير هذا المنتج / استفسر' : 'Request Availability'}
-                  </button>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setInquiryOpen(true)}
+                      className="btn-press flex-1 h-12 px-5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-sm font-bold"
+                    >
+                      {isRtl ? 'اطلب توفير هذا المنتج / استفسر' : 'Request Availability'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeartPulse(true);
+                        toggleFavorite(product.id);
+                        window.setTimeout(() => setHeartPulse(false), 450);
+                      }}
+                      className={`btn-press h-12 w-12 rounded-xl border flex items-center justify-center shrink-0 ${
+                        favored
+                          ? 'bg-[#FBEFF1] border-[#E7C2C8] text-[#9E424F]'
+                          : 'bg-white border-[#E2EBF0] text-[#536878] hover:bg-[#EFF5F9]'
+                      }`}
+                      aria-label="المفضلة"
+                    >
+                      <Heart className={`w-5 h-5 ${heartPulse ? 'animate-heart-beat' : ''}`} fill={favored ? 'currentColor' : 'none'} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShare}
+                      className="btn-press h-12 w-12 rounded-xl border border-[#E2EBF0] bg-white hover:bg-[#EFF5F9] text-[#536878] flex items-center justify-center shrink-0"
+                      aria-label="مشاركة رابط المنتج"
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 ) : (
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <div className="inline-flex items-center justify-between sm:justify-center border border-[#C3D5E0] rounded-xl bg-[#F7FAFC] h-12 px-2 shrink-0">
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2.5">
+                    <div className="inline-flex items-center justify-between sm:justify-center border border-[#DCE6EC] rounded-xl bg-[#F6F9FB] h-12 px-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => setQty((prev) => Math.max(1, prev - 1))}
-                        className="w-9 h-9 flex items-center justify-center text-[#536878]"
+                        className="w-10 h-10 flex items-center justify-center text-[#536878] hover:text-[#1E3140]"
                         aria-label="إنقاص الكمية"
                       >
                         <Minus className="w-4 h-4" />
                       </button>
-                      <span className="w-10 text-center text-sm font-bold tabular-nums">{qty}</span>
+                      <span className="w-8 text-center text-sm font-bold tabular-nums">{qty}</span>
                       <button
                         type="button"
                         onClick={() => setQty((prev) => Math.min(product.stock, prev + 1))}
-                        className="w-9 h-9 flex items-center justify-center text-[#536878]"
+                        className="w-10 h-10 flex items-center justify-center text-[#536878] hover:text-[#1E3140]"
                         aria-label="زيادة الكمية"
                       >
                         <Plus className="w-4 h-4" />
@@ -348,7 +386,7 @@ export function ProductDetailPage() {
                         addToCart(product.id, qty, imgRef.current);
                         setCartOpen(true);
                       }}
-                      className="btn-press flex-1 inline-flex items-center justify-center gap-2 h-12 px-6 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold"
+                      className="btn-press flex-1 inline-flex items-center justify-center gap-2 h-12 px-5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-sm font-bold min-w-[140px]"
                     >
                       <ShoppingBag className="w-4 h-4" />
                       <span>{isRtl ? 'إضافة إلى السلة' : 'Add to Cart'}</span>
@@ -364,7 +402,7 @@ export function ProductDetailPage() {
                       className={`btn-press h-12 w-12 rounded-xl border flex items-center justify-center shrink-0 ${
                         favored
                           ? 'bg-[#FBEFF1] border-[#E7C2C8] text-[#9E424F]'
-                          : 'bg-white border-[#DCE7EE] text-[#536878] hover:bg-[#EDF5F9]'
+                          : 'bg-white border-[#E2EBF0] text-[#536878] hover:bg-[#EFF5F9]'
                       }`}
                       aria-label="المفضلة"
                     >
@@ -374,7 +412,7 @@ export function ProductDetailPage() {
                     <button
                       type="button"
                       onClick={handleShare}
-                      className="btn-press h-12 w-12 rounded-xl border border-[#DCE7EE] bg-white hover:bg-[#EDF5F9] text-[#536878] flex items-center justify-center shrink-0"
+                      className="btn-press h-12 w-12 rounded-xl border border-[#E2EBF0] bg-white hover:bg-[#EFF5F9] text-[#536878] flex items-center justify-center shrink-0"
                       aria-label="مشاركة رابط المنتج"
                     >
                       <Share2 className="w-4 h-4" />
@@ -386,7 +424,7 @@ export function ProductDetailPage() {
                   <button
                     type="button"
                     onClick={() => setInquiryOpen(true)}
-                    className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EDF5F9] hover:bg-[#DFEEF5] text-[#1D6F8A] text-sm font-semibold"
+                    className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EFF5F9] hover:bg-[#E2EEF4] text-[var(--theme-primary)] text-sm font-semibold"
                   >
                     <HelpCircle className="w-4 h-4" />
                     <span>{isRtl ? 'اسأل عن هذا المنتج' : 'Ask about this product'}</span>
@@ -396,7 +434,7 @@ export function ProductDetailPage() {
                       href={whatsappUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#E6F4EF] hover:bg-[#D5ECE4] text-[#1E6652] text-sm font-semibold"
+                      className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EAF6F2] hover:bg-[#D9EFE7] text-[#1E6652] text-sm font-semibold"
                     >
                       <MessageCircle className="w-4 h-4" />
                       <span>{isRtl ? 'تواصل عبر واتساب' : 'Ask via WhatsApp'}</span>
@@ -482,9 +520,9 @@ export function ProductDetailPage() {
 
       {/* Frequently Purchased Together */}
       {frequentlyTogether.length > 0 && (
-        <section className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 flex flex-col md:flex-row items-center justify-between gap-5">
-          <div>
-            <h2 className="text-lg font-extrabold text-[#1E3140]">
+        <section className="bg-white rounded-2xl border border-[#E2EBF0] p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="text-center md:text-start">
+            <h2 className="text-base sm:text-lg font-extrabold text-[#1E3140]">
               {isRtl ? 'يُشترى معاً بشكل متكرر' : 'Frequently Purchased Together'}
             </h2>
             <p className="text-xs text-[#6C808F] mt-1">
@@ -494,20 +532,20 @@ export function ProductDetailPage() {
           <div className="flex items-center gap-2.5 flex-wrap justify-center">
             {[product, ...frequentlyTogether.slice(0, 1)].map((p, idx) => (
               <React.Fragment key={p.id}>
-                <div className="w-24 bg-[#F7FAFC] rounded-xl border border-[#DCE7EE] p-2 text-center">
-                  <div className="aspect-[4/3] rounded-lg overflow-hidden mb-1">
-                    <ProductImage src={p.image} alt={p.nameAr} className="w-full h-full" />
+                <div className="w-22 sm:w-24 bg-[#F5F8FA] rounded-xl border border-[#E2EBF0] p-1.5 text-center">
+                  <div className="aspect-square rounded-lg overflow-hidden p-1 mb-1">
+                    <ProductImage src={p.image} alt={p.nameAr} fit="contain" className="w-full h-full" />
                   </div>
                   <p className="text-[10px] font-bold text-[#1E3140] truncate">{p.brand}</p>
                 </div>
-                {idx === 0 && <span className="text-lg font-bold text-[#1D6F8A]">+</span>}
+                {idx === 0 && <span className="text-lg font-bold text-[var(--theme-primary)]">+</span>}
               </React.Fragment>
             ))}
           </div>
           <button
             type="button"
             onClick={() => addBundleToCart([product.id, frequentlyTogether[0].id], 'المجموعة المختارة')}
-            className="btn-press px-5 py-2.5 rounded-xl bg-[#1D6F8A] text-white text-sm font-bold whitespace-nowrap"
+            className="btn-press px-5 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-xs sm:text-sm font-bold whitespace-nowrap min-h-[44px]"
           >
             {isRtl ? 'أضف الاثنين للسلة' : 'Add Both to Cart'}
           </button>
@@ -517,10 +555,10 @@ export function ProductDetailPage() {
       {/* Similar Products */}
       {similarProducts.length > 0 && (
         <section>
-          <h2 className="text-xl font-extrabold text-[#1E3140] mb-4">
+          <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140] mb-3.5">
             {isRtl ? 'منتجات مشابهة في نفس القسم والوسوم' : 'Similar Products'}
           </h2>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
             {similarProducts.map((p) => (
               <ProductCard key={p.id} product={p} />
             ))}
@@ -531,27 +569,60 @@ export function ProductDetailPage() {
       {/* Same Brand */}
       {sameBrand.length > 0 && (
         <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-xl font-extrabold text-[#1E3140]">
+          <div className="flex items-center justify-between mb-3.5">
+            <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140]">
               {isRtl ? `منتجات أخرى من ${product.brand}` : `More from ${product.brand}`}
             </h2>
             {brandObj && (
               <button
                 type="button"
                 onClick={() => navigateCustomer('brand', {brandId: brandObj.id})}
-                className="text-sm font-bold text-[#1D6F8A] hover:underline"
+                className="text-xs sm:text-sm font-bold text-[var(--theme-primary)] hover:underline whitespace-nowrap"
               >
                 {isRtl ? 'صفحة العلامة' : 'View Brand'}
               </button>
             )}
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
             {sameBrand.map((p) => (
               <ProductCard key={p.id} product={p} />
             ))}
           </div>
         </section>
       )}
+
+      {/* Mobile Sticky Bottom Buy Bar (sits cleanly above the h-14 bottom navigation) */}
+      <div className="md:hidden fixed bottom-14 inset-x-0 z-20 bg-white/95 backdrop-blur-md border-t border-[#E2EBF0] px-3 py-2 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-[#6C808F] truncate">{isRtl ? product.nameAr : product.nameEn}</p>
+            <p className="text-base font-extrabold text-[#1E3140] tabular-nums leading-tight">
+              {cur(pricing.finalPrice * (stockState === 'out' ? 1 : qty))}
+            </p>
+          </div>
+          {stockState === 'out' ? (
+            <button
+              type="button"
+              onClick={() => setInquiryOpen(true)}
+              className="btn-press h-11 px-5 rounded-xl bg-[var(--theme-primary)] text-white text-sm font-bold whitespace-nowrap shrink-0"
+            >
+              {isRtl ? 'اطلب توفيره' : 'Request'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                addToCart(product.id, qty, imgRef.current);
+                setCartOpen(true);
+              }}
+              className="btn-press inline-flex items-center justify-center gap-1.5 h-11 px-5 rounded-xl bg-[var(--theme-primary)] text-white text-sm font-bold whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>{isRtl ? 'أضف للسلة' : 'Add'}</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Product Inquiry Modal */}
       {inquiryOpen && (
@@ -567,7 +638,7 @@ export function ProductDetailPage() {
               {product.nameAr}
             </div>
             <p className="text-[11px] text-[#7D4B10] bg-[#FDF4E6] p-2.5 rounded-lg">
-              لا يتم توليد ردود طبية آلية. جميع الاستفسارات الدوائية تُحوّل للصيدلي المختص وتُحفظ هنا محلياً للعرض التجريبي.
+              لا يتم توليد ردود طبية آلية. جميع الاستفسارات الدوائية تُحوّل للصيدلي المختص للمراجعة والرد.
             </p>
             {inqError && <p className="text-xs text-[#9E424F]">{inqError}</p>}
             <select

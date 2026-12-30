@@ -266,6 +266,68 @@ export function recordUploadAttempt(request: Request): void {
   }
 }
 
+const ORDER_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_ORDERS_PER_WINDOW = 10;
+const MAX_ORDER_BURST_PER_WINDOW = 30;
+const orderAttempts = new Map<string, { count: number; resetAt: number }>();
+const orderBurstAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function pruneExpiredRateEntries(store: Map<string, { count: number; resetAt: number }>, nowMs: number): void {
+  if (store.size >= 256) {
+    for (const [k, v] of store.entries()) {
+      if (v.resetAt <= nowMs) store.delete(k);
+    }
+  }
+}
+
+function isRateLimitedInStore(
+  store: Map<string, { count: number; resetAt: number }>,
+  request: Request,
+  limit: number,
+): boolean {
+  const nowMs = Date.now();
+  pruneExpiredRateEntries(store, nowMs);
+  const key = getClientKey(request);
+  const entry = store.get(key);
+  if (!entry) return false;
+  if (entry.resetAt <= nowMs) {
+    store.delete(key);
+    return false;
+  }
+  return entry.count >= limit;
+}
+
+function recordAttemptInStore(
+  store: Map<string, { count: number; resetAt: number }>,
+  request: Request,
+  windowMs: number,
+): void {
+  const nowMs = Date.now();
+  const key = getClientKey(request);
+  const existing = store.get(key);
+  if (!existing || existing.resetAt <= nowMs) {
+    store.set(key, { count: 1, resetAt: nowMs + windowMs });
+  } else {
+    existing.count += 1;
+  }
+}
+
+export function isOrderRateLimited(request: Request): boolean {
+  return isRateLimitedInStore(orderAttempts, request, MAX_ORDERS_PER_WINDOW);
+}
+
+export function recordOrderAttempt(request: Request): void {
+  recordAttemptInStore(orderAttempts, request, ORDER_WINDOW_MS);
+}
+
+export function isOrderBurstLimited(request: Request): boolean {
+  return isRateLimitedInStore(orderBurstAttempts, request, MAX_ORDER_BURST_PER_WINDOW);
+}
+
+export function recordOrderBurstAttempt(request: Request): void {
+  recordAttemptInStore(orderBurstAttempts, request, ORDER_WINDOW_MS);
+}
+
 export async function requireAdminSession(request: Request, env: Env): Promise<AdminSessionPayload | null> {
   const config = getAuthConfigStatus(env);
   if (!config.configured || !env.SESSION_SECRET) return null;

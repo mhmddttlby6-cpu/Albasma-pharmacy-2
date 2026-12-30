@@ -6,10 +6,15 @@ import {formatCurrency, getStockState} from '../utils/format';
 import {resolveProductPrice} from '../utils/promotionsEngine';
 import {ProductImage} from './Shared';
 
-export function ProductCard({product}: {product: Product}) {
+export function ProductCard({
+  product,
+  compact = false,
+}: {
+  product: Product;
+  compact?: boolean;
+}) {
   const {
     locale,
-    categories,
     promotions,
     settings,
     navigateCustomer,
@@ -22,12 +27,10 @@ export function ProductCard({product}: {product: Product}) {
   const [heartPulse, setHeartPulse] = useState(false);
   const [addPulse, setAddPulse] = useState(false);
 
-  const category = categories.find((c) => c.id === product.categoryId);
   const stockState = getStockState(product);
   const pricing = resolveProductPrice(product, promotions);
   const favored = isFavorite(product.id);
   const name = locale === 'ar' ? product.nameAr : product.nameEn;
-  const categoryName = category ? (locale === 'ar' ? category.nameAr : category.nameEn) : '';
 
   const handleFav = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -43,102 +46,140 @@ export function ProductCard({product}: {product: Product}) {
   };
 
   return (
-    <article className="theme-transition group flex flex-col bg-white rounded-2xl border border-[var(--theme-border-tint)] overflow-hidden transition-all duration-200 hover:-translate-y-1 hover:shadow-md hover:border-[var(--theme-primary)]/40">
-      {/* Image lead */}
-      <div ref={imgContainerRef} className="relative aspect-[4/3] bg-[#EDF5F9] overflow-hidden">
+    <article className="theme-transition group h-full min-w-0 flex flex-col bg-white rounded-xl border border-[#E2EBF0] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:border-[var(--theme-primary)]/35">
+      {/* Proportional uncropped product image container */}
+      <div
+        ref={imgContainerRef}
+        className={`relative w-full bg-[#F5F8FA] overflow-hidden flex items-center justify-center ${
+          compact
+            ? 'aspect-square max-h-[104px] sm:max-h-[146px] p-1.5 sm:p-2.5'
+            : 'aspect-[4/3] sm:aspect-square max-h-[138px] sm:max-h-[178px] p-2 sm:p-3'
+        }`}
+      >
         <button
           type="button"
           onClick={() => navigateCustomer('product', {productId: product.id})}
-          className="block w-full h-full text-start focus-visible:outline-none"
+          className="w-full h-full flex items-center justify-center focus-visible:outline-none"
           aria-label={name}
         >
           <ProductImage
             src={product.image}
             alt={name}
             focal={product.imageFocal}
+            fit="contain"
             fallbackTitle={name}
-            className="w-full h-full transition-transform duration-300 group-hover:scale-[1.04]"
+            className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
           />
         </button>
 
-        {/* Favorite button with heartbeat animation */}
+        {/* Favorite button */}
         <button
           type="button"
           onClick={handleFav}
-          className={`btn-press absolute top-2.5 end-2.5 w-9 h-9 rounded-full flex items-center justify-center transition-colors bg-white/95 hover:bg-white shadow-sm ${
-            favored ? 'text-[#9E424F]' : 'text-[#536878]'
-          }`}
+          className={`btn-press absolute rounded-full flex items-center justify-center transition-colors bg-white/90 hover:bg-white shadow-xs border border-[#E2EBF0]/80 ${
+            compact ? 'top-1 end-1 w-6 h-6 sm:w-7.5 sm:h-7.5' : 'top-1.5 end-1.5 w-7.5 h-7.5 sm:w-8 sm:h-8'
+          } ${favored ? 'text-[#9E424F]' : 'text-[#6C808F] hover:text-[#1E3140]'}`}
           aria-label={favored ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
           aria-pressed={favored}
         >
           <Heart
-            className={`w-4 h-4 ${heartPulse ? 'animate-heart-beat' : ''}`}
+            className={`${compact ? 'w-3 h-3 sm:w-3.5 sm:h-3.5' : 'w-3.5 h-3.5'} ${
+              heartPulse ? 'animate-heart-beat' : ''
+            }`}
             fill={favored ? 'currentColor' : 'none'}
           />
         </button>
 
-        {/* Clean single discount indicator */}
+        {/* Single subtle discount indicator when a discount exists */}
         {pricing.discountPercent > 0 && (
-          <div className="absolute bottom-2.5 start-2.5 bg-white/95 text-[var(--theme-accent)] text-xs font-bold px-2 py-0.5 rounded-md tabular-nums shadow-sm">
+          <span
+            className={`absolute bg-[#E7F4EF] text-[#1E6652] font-bold rounded-md tabular-nums ${
+              compact
+                ? 'top-1 start-1 text-[9px] sm:text-[10px] px-1 py-0.5 leading-none'
+                : 'top-1.5 start-1.5 text-[10.5px] px-1.5 py-0.5'
+            }`}
+          >
             -{pricing.discountPercent}%
-          </div>
+          </span>
         )}
       </div>
 
-      {/* Content */}
-      <div className="flex flex-col flex-1 p-3.5 sm:p-4">
-        <div className="flex items-center gap-1.5 text-xs text-[#6C808F] truncate">
-          <span className="font-semibold text-[#536878] truncate">{product.brand}</span>
-          {categoryName && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{categoryName}</span>
-            </>
-          )}
-        </div>
+      {/* Card details */}
+      <div className={`flex flex-col flex-1 min-w-0 ${compact ? 'p-1.5 sm:p-2.5' : 'p-2 sm:p-3'}`}>
+        {product.brand && (
+          <span
+            className={`font-medium text-[#6C808F] truncate ${
+              compact ? 'hidden sm:block text-[10.5px]' : 'text-[11px]'
+            }`}
+          >
+            {product.brand}
+          </span>
+        )}
 
         <button
           type="button"
           onClick={() => navigateCustomer('product', {productId: product.id})}
-          className="text-start mt-1.5 text-[15px] font-bold text-[#1E3140] leading-snug line-clamp-2 min-h-[2.6rem] hover:text-[var(--theme-primary)] transition-colors"
+          className={`text-start font-bold text-[#1E3140] line-clamp-2 hover:text-[var(--theme-primary)] transition-colors ${
+            compact
+              ? 'text-[11px] sm:text-[12.5px] leading-[1.3] min-h-[1.85rem] sm:min-h-[2.05rem] sm:mt-0.5'
+              : 'mt-0.5 text-[13px] sm:text-[14px] leading-[1.35] min-h-[2.35rem]'
+          }`}
         >
           {name}
         </button>
 
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
-          <span
-            className={
-              stockState === 'out'
-                ? 'text-[#9E424F] font-semibold'
+        {!compact && (
+          <div className="mt-1 flex items-center justify-between gap-1.5 text-[11px]">
+            <span
+              className={
+                stockState === 'out'
+                  ? 'text-[#9E424F] font-semibold'
+                  : stockState === 'low'
+                  ? 'text-[#A66316] font-semibold'
+                  : 'text-[#267E66] font-semibold'
+              }
+            >
+              {stockState === 'out'
+                ? locale === 'ar'
+                  ? 'غير متوفر'
+                  : 'Out of stock'
                 : stockState === 'low'
-                ? 'text-[#A66316] font-semibold'
-                : 'text-[#267E66] font-semibold'
-            }
-          >
-            {stockState === 'out'
-              ? locale === 'ar'
-                ? 'غير متوفر حالياً'
-                : 'Out of stock'
-              : stockState === 'low'
-              ? locale === 'ar'
-                ? `كمية محدودة (${product.stock})`
-                : `Low (${product.stock})`
-              : locale === 'ar'
-              ? 'متوفر'
-              : 'In stock'}
-          </span>
-          <span className="text-[#6C808F] truncate">
-            {locale === 'ar' ? product.unitAr : product.unitEn}
-          </span>
-        </div>
+                ? locale === 'ar'
+                  ? `متبقي ${product.stock}`
+                  : `Low (${product.stock})`
+                : locale === 'ar'
+                ? 'متوفر'
+                : 'In stock'}
+            </span>
+            {(locale === 'ar' ? product.unitAr : product.unitEn) && (
+              <span className="text-[#879AA8] truncate">
+                {locale === 'ar' ? product.unitAr : product.unitEn}
+              </span>
+            )}
+          </div>
+        )}
 
-        <div className="mt-auto pt-3 flex items-center justify-between gap-2 border-t border-[#EDF3F7]">
-          <div className="flex flex-col leading-tight min-w-0">
-            <span className="text-[16px] font-extrabold text-[#1E3140] tabular-nums">
+        <div
+          className={`mt-auto border-t border-[#EFF4F7] ${
+            compact
+              ? 'pt-1.5 sm:pt-2 flex flex-col gap-1.5'
+              : 'pt-2.5 flex items-center justify-between gap-2'
+          }`}
+        >
+          <div className={`flex flex-col leading-tight min-w-0 ${compact ? 'min-h-[1.8rem] justify-end' : ''}`}>
+            <span
+              className={`font-extrabold text-[var(--theme-primary)] tabular-nums truncate ${
+                compact ? 'text-[11.5px] sm:text-[13.5px]' : 'text-[14px] sm:text-[15px]'
+              }`}
+            >
               {formatCurrency(pricing.finalPrice, locale, settings.currencyAr, settings.currencyEn)}
             </span>
             {pricing.discountAmount > 0 && (
-              <span className="text-xs text-[#6C808F] line-through tabular-nums">
+              <span
+                className={`text-[#879AA8] line-through tabular-nums truncate ${
+                  compact ? 'text-[9.5px] sm:text-[10.5px]' : 'text-[11px]'
+                }`}
+              >
                 {formatCurrency(pricing.originalPrice, locale, settings.currencyAr, settings.currencyEn)}
               </span>
             )}
@@ -148,18 +189,31 @@ export function ProductCard({product}: {product: Product}) {
             <button
               type="button"
               onClick={() => navigateCustomer('request')}
-              className="btn-press px-3 py-2 text-xs font-semibold text-[var(--theme-primary)] bg-[var(--theme-soft)] hover:opacity-90 rounded-lg whitespace-nowrap shrink-0"
+              className={`btn-press font-bold text-[var(--theme-primary)] bg-[var(--theme-soft)] hover:opacity-90 rounded-lg whitespace-nowrap ${
+                compact
+                  ? 'w-full h-7 sm:h-8 px-2 text-[10.5px] sm:text-[11px]'
+                  : 'h-8 px-2.5 text-[11px] shrink-0'
+              }`}
             >
-              {locale === 'ar' ? 'اطلب توفيره' : 'Request'}
+              {locale === 'ar' ? 'اطلب' : 'Request'}
             </button>
           ) : (
             <button
               type="button"
               onClick={handleAdd}
-              className="btn-press inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] rounded-lg whitespace-nowrap shrink-0"
+              className={`btn-press inline-flex items-center justify-center gap-1 font-bold text-white bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] rounded-lg whitespace-nowrap ${
+                compact
+                  ? 'w-full h-7 sm:h-8 px-1.5 sm:px-2.5 text-[10.5px] sm:text-xs'
+                  : 'h-8 sm:h-9 px-2.5 sm:px-3 text-[11px] sm:text-xs shrink-0'
+              }`}
+              aria-label={locale === 'ar' ? `إضافة ${name} للسلة` : `Add ${name} to cart`}
             >
-              <ShoppingBag className={`w-3.5 h-3.5 ${addPulse ? 'animate-icon-pop' : ''}`} />
-              <span>{locale === 'ar' ? 'أضف للسلة' : 'Add'}</span>
+              <ShoppingBag
+                className={`${compact ? 'w-3 h-3 sm:w-3.5 sm:h-3.5' : 'w-3.5 h-3.5'} shrink-0 ${
+                  addPulse ? 'animate-icon-pop' : ''
+                }`}
+              />
+              <span>{locale === 'ar' ? 'أضف' : 'Add'}</span>
             </button>
           )}
         </div>

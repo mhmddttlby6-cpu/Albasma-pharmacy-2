@@ -16,12 +16,12 @@ export function MyOrdersPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#1E3140]">
-            {isRtl ? 'طلباتي التجريبية' : 'My Demo Orders'}
+            {isRtl ? 'طلباتي' : 'My Orders'}
           </h1>
           <p className="text-sm text-[#6C808F] mt-1">
             {isRtl
-              ? 'جميع الطلبات هنا محلية للتجربة فقط. يمكنك تغيير حالتها من لوحة الإدارة لمشاهدة التحديث فوراً.'
-              : 'All orders are stored locally for demo purposes. Update statuses from /admin to see live changes.'}
+              ? 'متابعة حالة طلباتك المسجلة وتفاصيل الاستلام والتوصيل.'
+              : 'Track your orders, delivery details, and live status updates.'}
           </p>
         </div>
         <button
@@ -39,7 +39,7 @@ export function MyOrdersPage() {
             <Package className="w-7 h-7" strokeWidth={1.5} />
           </div>
           <h2 className="text-lg font-semibold text-[#1E3140]">
-            {isRtl ? 'لا توجد طلبات مسجلة حالياً' : 'No demo orders yet'}
+            {isRtl ? 'لا توجد طلبات مسجلة حالياً' : 'No orders yet'}
           </h2>
           <button
             type="button"

@@ -122,7 +122,7 @@ export function PharmacyGallery() {
   const NextIcon = isRtl ? ChevronLeft : ChevronRight;
 
   return (
-    <div className="mt-5" aria-label={isRtl ? 'معرض صور الصيدلية' : 'Pharmacy Photo Gallery'}>
+    <div className="pt-3 pb-1" aria-label={isRtl ? 'معرض صور الصيدلية' : 'Pharmacy Photo Gallery'}>
       <div className="flex items-center justify-between gap-3 mb-3">
         <div className="min-w-0">
           <h3 className="text-sm sm:text-base font-extrabold text-[#1E3140]">

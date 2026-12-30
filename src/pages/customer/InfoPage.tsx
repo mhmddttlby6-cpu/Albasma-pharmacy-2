@@ -172,8 +172,8 @@ export function InfoPage() {
         <ShieldCheck className="w-5 h-5 text-[#267E66] shrink-0 mt-0.5" />
         <p className="text-sm text-[#1E5344] leading-relaxed">
           {isRtl
-            ? 'تنبيه سلامة: هذه المنصة مخصصة للتعريف بمنتجات الصيدلية وتسهيل الطلبات التجريبية فقط، ولا تقدم تشخيصاً طبياً أو توصيات علاجية أو تحديداً للجرعات. يُرجى استشارة الطبيب أو الصيدلي المختص دائماً.'
-            : 'Safety Notice: This platform is for product browsing and demo order management only. It does not provide medical diagnosis, treatment recommendations, or dosing advice.'}
+            ? 'تنبيه سلامة: هذه المنصة مخصصة للتعريف بمنتجات الصيدلية وتسهيل الطلبات فقط، ولا تقدم تشخيصاً طبياً أو توصيات علاجية أو تحديداً للجرعات. يُرجى استشارة الطبيب أو الصيدلي المختص دائماً.'
+            : 'Safety Notice: This platform is for product browsing and order requests only. It does not provide medical diagnosis, treatment recommendations, or dosing advice.'}
         </p>
       </div>
     </div>

@@ -633,3 +633,47 @@ export function adjustAdminStock(
     body: { productId, delta },
   });
 }
+
+// --- Public Order Creation API (Phase 1) ---
+export interface PublicOrderRequestPayload {
+  idempotencyKey: string;
+  customerName: string;
+  phone: string;
+  deliveryMethod: 'delivery' | 'pickup';
+  address: string;
+  notes?: string;
+  items: Array<{ productId: string; quantity: number }>;
+}
+
+export interface PublicOrderItemResponse {
+  id: string;
+  orderId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  price: number;
+  subtotal: number;
+}
+
+export interface PublicOrderResponseData {
+  id: string;
+  status: string;
+  subtotal?: number;
+  discountTotal?: number;
+  deliveryFee?: number;
+  total: number;
+  appliedPromotions?: Array<{ id: string; nameAr: string; savings: number; type: string }>;
+  itemCount: number;
+  items?: PublicOrderItemResponse[];
+  createdAt: string;
+  deduplicated?: boolean;
+}
+
+export function submitPublicOrder(
+  payload: PublicOrderRequestPayload,
+): Promise<ApiJsonResponse<PublicOrderResponseData>> {
+  return apiRequest<PublicOrderResponseData>('/api/orders', {
+    method: 'POST',
+    body: payload,
+  });
+}

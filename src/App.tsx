@@ -13,6 +13,9 @@ import {HomePage} from './pages/customer/HomePage';
 const CatalogPage = lazy(() =>
   import('./pages/customer/CatalogPage').then((m) => ({default: m.CatalogPage})),
 );
+const PromoCollectionPage = lazy(() =>
+  import('./pages/customer/PromoCollectionPage').then((m) => ({default: m.PromoCollectionPage})),
+);
 const BrandsPage = lazy(() =>
   import('./pages/customer/BrandsPage').then((m) => ({default: m.BrandsPage})),
 );
@@ -152,6 +155,12 @@ function AppShell() {
         <Suspense fallback={<RouteLoadingFallback />}>
           {customerRoute === 'home' && <HomePage />}
           {customerRoute === 'shop' && <CatalogPage />}
+          {(customerRoute === 'offers' ||
+            customerRoute === 'discounts' ||
+            customerRoute === 'bundles' ||
+            customerRoute === 'events') && (
+            <PromoCollectionPage section={customerRoute} />
+          )}
           {(customerRoute === 'brands' || customerRoute === 'brand') && <BrandsPage />}
           {customerRoute === 'product' && <ProductDetailPage />}
           {customerRoute === 'favorites' && <FavoritesPage />}
