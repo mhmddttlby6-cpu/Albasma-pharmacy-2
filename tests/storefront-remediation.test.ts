@@ -11,10 +11,12 @@ import {
   mergeBrandMediaBackfill,
   parseBrandsSetting,
   parseTopNavItemsSetting,
+  resolveProductPrimaryImage,
   resolveSyncedSettingUpdate,
   serializeBrandsForRemote,
   serializeTopNavItemsForRemote,
 } from '../src/services/adminApi';
+import {resolveAppAssetUrl} from '../src/utils/format';
 import {computeNextCarouselScrollLeft} from '../src/hooks/useAutoCarousel';
 import {computeRtlPeekOffset} from '../src/hooks/useSwipeGuidance';
 import type {Brand, TopNavItemConfig} from '../src/types/pharmacy';
@@ -402,3 +404,36 @@ describe('Structural safety & backend contracts', () => {
     assert.match(swipeGuidance, /ResizeObserver/);
   });
 });
+
+describe('Catalog image resolution & local preset upgrade', () => {
+  it('upgrades /src/assets/images/ placeholder to verified Drive media URL without overwriting real HTTPS URLs', () => {
+    const driveUrl = 'https://drive.google.com/thumbnail?id=1GvudsJYxOfCef1vi3EFAsWVvGtIwQWxh&sz=w1200';
+    assert.equal(
+      resolveProductPrimaryImage('/src/assets/images/product_medicines_supplies_1798333768900.jpg', [driveUrl]),
+      driveUrl,
+    );
+    assert.equal(
+      resolveProductPrimaryImage('', [driveUrl]),
+      driveUrl,
+    );
+    assert.equal(
+      resolveProductPrimaryImage('https://drive.google.com/thumbnail?id=existing&sz=w1200', [driveUrl]),
+      'https://drive.google.com/thumbnail?id=existing&sz=w1200',
+    );
+    assert.equal(
+      resolveProductPrimaryImage('/src/assets/images/product_medicines_supplies_1798333768900.jpg', []),
+      '/src/assets/images/product_medicines_supplies_1798333768900.jpg',
+    );
+  });
+
+  it('keeps external URLs untouched in resolveAppAssetUrl', () => {
+    const url = 'https://drive.google.com/thumbnail?id=abc&sz=w1200';
+    assert.equal(resolveAppAssetUrl(url), url);
+    assert.equal(resolveAppAssetUrl(''), '');
+    assert.equal(
+      resolveAppAssetUrl('/src/assets/images/product_medicines_supplies_1798333768900.jpg'),
+      '/src/assets/images/product_medicines_supplies_1798333768900.jpg',
+    );
+  });
+});
+

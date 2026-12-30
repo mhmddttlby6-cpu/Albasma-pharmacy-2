@@ -156,6 +156,20 @@ export function isRemoteSafeImageUrl(url: string | undefined): boolean {
   return trimmed.startsWith('https://') || trimmed.startsWith('/');
 }
 
+/**
+ * Prefers a verified remote Google Drive media URL when a product's primary image
+ * is empty or still points at a local `/src/assets/images/` preset placeholder.
+ */
+export function resolveProductPrimaryImage(currentImage: string | undefined, mediaUrls: string[]): string {
+  const trimmed = (currentImage || '').trim();
+  const firstMedia = mediaUrls.map((u) => (u || '').trim()).find(Boolean) || '';
+  if (!trimmed) return firstMedia;
+  if (trimmed.startsWith('/src/assets/images/') && firstMedia) {
+    return firstMedia;
+  }
+  return trimmed;
+}
+
 export function mapSheetProductToFrontend(row: SheetProductRow, existing?: Product): Product {
   const id = String(row.id || existing?.id || '').trim();
   const name = String(row.name ?? existing?.nameAr ?? '').trim();

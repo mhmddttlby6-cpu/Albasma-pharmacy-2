@@ -1,5 +1,27 @@
 import {Locale, OrderStatus, Product} from '../types/pharmacy';
 
+/**
+ * Resolves local `/src/assets/...` paths against Vite's BASE_URL so they work on
+ * both Cloudflare Workers (`base: '/'`) and GitHub Pages subpath builds (`base: './'`).
+ * Leaves external HTTPS URLs (e.g. Google Drive) and data URLs untouched.
+ */
+export function resolveAppAssetUrl(src: string | undefined): string {
+  const trimmed = (src || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/src/assets/')) {
+    const base =
+      typeof import.meta !== 'undefined' &&
+      (import.meta as {env?: {BASE_URL?: string}}).env?.BASE_URL
+        ? (import.meta as {env?: {BASE_URL?: string}}).env!.BASE_URL!
+        : '/';
+    if (base && base !== '/') {
+      const prefix = base.endsWith('/') ? base : `${base}/`;
+      return `${prefix}${trimmed.slice(1)}`;
+    }
+  }
+  return trimmed;
+}
+
 export function formatCurrency(amount: number, locale: Locale = 'ar', currencyAr = 'د.ل', currencyEn = 'LYD'): string {
   const formatted = amount.toLocaleString('en-US', {
     minimumFractionDigits: amount % 1 === 0 ? 0 : 2,

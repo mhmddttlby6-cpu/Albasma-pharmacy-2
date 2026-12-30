@@ -43,7 +43,7 @@ const ALLOWED_APPS_SCRIPT_HOSTS = new Set<string>([
 ]);
 
 const MAX_REDIRECTS = 3;
-const APPS_SCRIPT_TIMEOUT_MS = 8000;
+const APPS_SCRIPT_TIMEOUT_MS = 15000; // Allow Apps Script cold starts (still below order/media 25s limit)
 const APPS_SCRIPT_ORDER_TIMEOUT_MS = 25000; // Strictly above Apps Script ORDER_LOCK_TIMEOUT_MS (8000ms)
 const APPS_SCRIPT_MEDIA_TIMEOUT_MS = 25000; // Allow Drive cold start + file write
 const MAX_UPSTREAM_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB

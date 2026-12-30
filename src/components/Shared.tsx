@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {FlyingItemState, ToastItem} from '../context/PharmacyContext';
+import {resolveAppAssetUrl} from '../utils/format';
 
 export function LogoMark({
   className = 'w-8 h-8',
@@ -34,16 +35,18 @@ export function LogoMark({
 }) {
   const [failed, setFailed] = useState(false);
 
+  const resolvedLogoUrl = resolveAppAssetUrl(logoUrl);
+
   useEffect(() => {
     setFailed(false);
-  }, [logoUrl]);
+  }, [resolvedLogoUrl]);
 
   const sizeStyle = heightPx ? {height: `${heightPx}px`, maxWidth: 'min(100%, 340px)'} : undefined;
 
-  if (logoUrl && !failed) {
+  if (resolvedLogoUrl && !failed) {
     return (
       <img
-        src={logoUrl}
+        src={resolvedLogoUrl}
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
@@ -114,13 +117,14 @@ export function ProductImage({
   className?: string;
   fallbackTitle?: string;
 }) {
+  const resolvedSrc = resolveAppAssetUrl(src);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-[#F4F7FA] text-[#1D6F8A] p-3 text-center ${className}`}
@@ -133,7 +137,7 @@ export function ProductImage({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
@@ -161,7 +165,7 @@ export function CategoryImage({
   iconClassName?: string;
   style?: React.CSSProperties;
 }) {
-  const trimmed = (src || '').trim();
+  const trimmed = resolveAppAssetUrl(src);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

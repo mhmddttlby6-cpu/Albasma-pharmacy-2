@@ -26,6 +26,7 @@ import {
   parseBrandsSetting,
   parseGalleryItemsSetting,
   parseTopNavItemsSetting,
+  resolveProductPrimaryImage,
   resolveSyncedSettingUpdate,
   serializeBrandsForRemote,
   serializeGalleryItemsForRemote,
@@ -120,6 +121,7 @@ export interface AdminAuthState {
 export interface RemoteSyncState {
   mode: 'remote' | 'local';
   loading: boolean;
+  catalogStatus: 'idle' | 'loading' | 'loaded' | 'unavailable' | 'error';
   error: string | null;
   lastSyncedAt: string | null;
   offersSheetExists: boolean;
@@ -438,6 +440,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [remoteSync, setRemoteSync] = useState<RemoteSyncState>({
     mode: 'local',
     loading: false,
+    catalogStatus: 'idle',
     error: null,
     lastSyncedAt: null,
     offersSheetExists: false,
@@ -617,8 +620,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         prev.map((p) => {
           const urls = (byEntity.get(`product:${p.id}`) || []).map((m) => m.imageUrl).filter(Boolean);
           if (urls.length === 0) return p;
-          const primary = p.image || urls[0];
-          const mergedGallery = Array.from(new Set([primary, ...(p.images || []), ...urls].filter(Boolean)));
+          const primary = resolveProductPrimaryImage(p.image, urls);
+          const mergedGallery = Array.from(new Set([primary, ...urls, ...(p.images || [])].filter(Boolean)));
           return {...p, image: primary, images: mergedGallery};
         }),
       );
@@ -714,9 +717,20 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   );
 
   const refreshPublicCatalog = useCallback(async () => {
+    setRemoteSync((prev) => ({
+      ...prev,
+      catalogStatus: 'loading',
+    }));
     try {
       const res = await fetchPublicCatalog();
-      if (!res.ok || !res.data) return;
+      if (!res.ok || !res.data) {
+        setRemoteSync((prev) => ({
+          ...prev,
+          catalogStatus: 'error',
+          error: 'استجابة كتالوج المتجر غير مكتملة. يرجى المحاولة مجدداً.',
+        }));
+        return;
+      }
       const remoteProducts = Array.isArray(res.data.products) ? res.data.products : [];
       const remoteCategories = Array.isArray(res.data.categories) ? res.data.categories : [];
       const remoteOffers = Array.isArray(res.data.offers) ? res.data.offers : [];
@@ -753,6 +767,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setRemoteSync((prev) => ({
         ...prev,
         mode: 'remote',
+        catalogStatus: 'loaded',
         error: null,
         lastSyncedAt: new Date().toISOString(),
         gallerySyncedFromRemote: remoteGallery !== null,
@@ -762,14 +777,14 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
         // Expected on static hosting (e.g. GitHub Pages) or Vite dev without Worker
-        setRemoteSync((prev) => ({...prev, mode: 'local', error: null}));
+        setRemoteSync((prev) => ({...prev, mode: 'local', catalogStatus: 'unavailable', error: null}));
       } else {
         // Surface temporary upstream failures cleanly without fabricating a fallback WhatsApp number
         const message =
           err instanceof ApiClientError
             ? err.message
             : 'تعذّر تحميل إعدادات المتجر المركزية مؤقتاً. حاول تحديث الصفحة.';
-        setRemoteSync((prev) => ({...prev, error: message}));
+        setRemoteSync((prev) => ({...prev, catalogStatus: 'error', error: message}));
       }
     }
   }, [applyMediaHydration]);
@@ -829,6 +844,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setRemoteSync({
         mode: 'remote',
         loading: false,
+        catalogStatus: 'loaded',
         error: null,
         lastSyncedAt: new Date().toISOString(),
         offersSheetExists: Boolean(offRes.exists),

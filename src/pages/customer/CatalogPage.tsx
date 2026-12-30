@@ -27,6 +27,8 @@ export function CatalogPage() {
     clearCatalogIntent,
     navigateCustomer,
     isRouteLoading,
+    remoteSync,
+    refreshPublicCatalog,
   } = usePharmacy();
   const isRtl = locale === 'ar';
 
@@ -59,6 +61,10 @@ export function CatalogPage() {
   const activeCategories = useMemo(
     () => categories.filter((c) => c.active).sort((a, b) => a.order - b.order),
     [categories],
+  );
+  const activeProductsCount = useMemo(
+    () => products.filter((p) => p.active).length,
+    [products],
   );
   const activeCategoryObj = activeCategories.find((c) => c.id === selectedCategory);
 
@@ -608,7 +614,7 @@ export function CatalogPage() {
               )}
             </div>
 
-            {isRouteLoading ? (
+            {isRouteLoading || (remoteSync.catalogStatus === 'loading' && activeProductsCount === 0) ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5 lg:gap-4">
                 {Array.from({length: 8}).map((_, i) => (
                   <SkeletonCard key={i} />
@@ -620,10 +626,29 @@ export function CatalogPage() {
                   <Search className="w-5 h-5" />
                 </div>
                 <h3 className="text-base sm:text-lg font-bold text-[#1E3140]">
-                  {isRtl ? 'لا توجد منتجات مطابقة' : 'No matching products'}
+                  {activeProductsCount === 0 && remoteSync.catalogStatus === 'error'
+                    ? isRtl
+                      ? 'تعذّر تحميل المنتجات من الخادم حالياً'
+                      : 'Could not load products from the server'
+                    : activeProductsCount === 0 && remoteSync.catalogStatus === 'unavailable'
+                    ? isRtl
+                      ? 'تعذّر الاتصال بواجهة المتجر (/api/catalog) في بيئة الاستضافة الحالية'
+                      : 'Catalog API (/api/catalog) is unavailable on this host'
+                    : isRtl
+                    ? 'لا توجد منتجات مطابقة'
+                    : 'No matching products'}
                 </h3>
                 <p className="text-xs sm:text-sm text-[#6C808F] mt-1 max-w-md mx-auto">
-                  {search.trim()
+                  {activeProductsCount === 0 && remoteSync.catalogStatus === 'error'
+                    ? remoteSync.error ||
+                      (isRtl
+                        ? 'تحقق من الاتصال بالإنترنت أو حاول إعادة تحميل الكتالوج.'
+                        : 'Please check your connection and retry loading the catalog.')
+                    : activeProductsCount === 0 && remoteSync.catalogStatus === 'unavailable'
+                    ? isRtl
+                      ? 'يجب فتح المتجر عبر استضافة Cloudflare Worker المربوطة بـ Google Apps Script لعرض المنتجات الحية.'
+                      : 'Open the storefront via the Cloudflare Worker connected to Google Apps Script to load live products.'
+                    : search.trim()
                     ? isRtl
                       ? `لم نعثر على نتائج مطابقة لعبارة «${search.trim()}». جرب تعديل البحث أو إزالة الفلاتر.`
                       : `No results matched "${search.trim()}". Try editing your search or clearing filters.`
@@ -632,20 +657,34 @@ export function CatalogPage() {
                     : 'Try another category or reset filters to browse all products.'}
                 </p>
                 <div className="flex flex-wrap justify-center gap-2.5 mt-5">
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="btn-press px-4 py-2.5 rounded-xl bg-[#EFF5F9] hover:bg-[#E2EEF4] text-sm font-semibold text-[var(--theme-primary)] min-h-[44px]"
-                  >
-                    {isRtl ? 'إعادة ضبط الفلاتر' : 'Reset'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateCustomer('request')}
-                    className="btn-press px-4 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-sm font-semibold text-white min-h-[44px]"
-                  >
-                    {isRtl ? 'طلب توفير منتج' : 'Request Product'}
-                  </button>
+                  {activeProductsCount === 0 &&
+                  (remoteSync.catalogStatus === 'error' || remoteSync.catalogStatus === 'unavailable') ? (
+                    <button
+                      type="button"
+                      onClick={() => void refreshPublicCatalog()}
+                      className="btn-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-sm font-semibold text-white min-h-[44px]"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>{isRtl ? 'إعادة المحاولة' : 'Retry'}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="btn-press px-4 py-2.5 rounded-xl bg-[#EFF5F9] hover:bg-[#E2EEF4] text-sm font-semibold text-[var(--theme-primary)] min-h-[44px]"
+                      >
+                        {isRtl ? 'إعادة ضبط الفلاتر' : 'Reset'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigateCustomer('request')}
+                        className="btn-press px-4 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-sm font-semibold text-white min-h-[44px]"
+                      >
+                        {isRtl ? 'طلب توفير منتج' : 'Request Product'}
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ) : (

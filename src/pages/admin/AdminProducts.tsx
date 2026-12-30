@@ -198,9 +198,11 @@ export function AdminProducts() {
           nextSortOrder += 1;
           setEditing((prev) => {
             if (!prev) return null;
-            const nextImages = prev.images.includes(uploaded.imageUrl)
-              ? prev.images
-              : [...prev.images, uploaded.imageUrl];
+            const nonPresetImages = prev.images.filter((u) => !u.startsWith('/src/assets/images/'));
+            const baseImages = nonPresetImages.length > 0 ? nonPresetImages : [];
+            const nextImages = baseImages.includes(uploaded.imageUrl)
+              ? baseImages
+              : [...baseImages, uploaded.imageUrl];
             return {...prev, id: prev.id || entityId, image: nextImages[0], images: nextImages};
           });
         }

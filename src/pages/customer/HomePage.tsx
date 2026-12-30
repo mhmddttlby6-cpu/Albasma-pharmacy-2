@@ -42,6 +42,8 @@ export function HomePage() {
     settings,
     navigateCustomer,
     isRouteLoading,
+    remoteSync,
+    refreshPublicCatalog,
   } = usePharmacy();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -595,7 +597,7 @@ export function HomePage() {
           </div>
         </div>
 
-        {isRouteLoading ? (
+        {isRouteLoading || (remoteSync.catalogStatus === 'loading' && allActiveProducts.length === 0) ? (
           <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-1.5 sm:gap-3 lg:gap-3.5">
             {Array.from({length: HOME_INITIAL_PRODUCT_LIMIT}).map((_, i) => (
               <SkeletonCard key={i} />
@@ -604,7 +606,15 @@ export function HomePage() {
         ) : displayedGridProducts.length === 0 ? (
           <div className="bg-white rounded-2xl border border-[#E2EBF0] p-8 text-center space-y-2.5">
             <p className="text-sm sm:text-base font-bold text-[#1E3140]">
-              {allActiveProducts.length === 0
+              {allActiveProducts.length === 0 && remoteSync.catalogStatus === 'error'
+                ? isRtl
+                  ? 'تعذّر تحميل المنتجات من الخادم حالياً'
+                  : 'Could not load products from the server'
+                : allActiveProducts.length === 0 && remoteSync.catalogStatus === 'unavailable'
+                ? isRtl
+                  ? 'تعذّر الاتصال بواجهة المتجر (/api/catalog) في بيئة الاستضافة الحالية'
+                  : 'Catalog API (/api/catalog) is unavailable on this host'
+                : allActiveProducts.length === 0
                 ? isRtl
                   ? 'لا توجد منتجات متوفرة حالياً'
                   : 'No products available yet'
@@ -617,7 +627,16 @@ export function HomePage() {
                 : 'No products in this category yet'}
             </p>
             <p className="text-xs text-[#6C808F]">
-              {allActiveProducts.length === 0
+              {allActiveProducts.length === 0 && remoteSync.catalogStatus === 'error'
+                ? remoteSync.error ||
+                  (isRtl
+                    ? 'تحقق من الاتصال بالإنترنت أو حاول إعادة تحميل الكتالوج.'
+                    : 'Please check your connection and retry loading the catalog.')
+                : allActiveProducts.length === 0 && remoteSync.catalogStatus === 'unavailable'
+                ? isRtl
+                  ? 'يجب فتح المتجر عبر استضافة Cloudflare Worker المربوطة بـ Google Apps Script لعرض المنتجات الحية.'
+                  : 'Open the storefront via the Cloudflare Worker connected to Google Apps Script to load live products.'
+                : allActiveProducts.length === 0
                 ? isRtl
                   ? 'ستظهر المنتجات الحقيقية هنا فور إضافتها من لوحة الإدارة أو مزامنة البيانات.'
                   : 'Products will appear here once added from the admin dashboard or synced from Google Sheets.'
@@ -625,6 +644,19 @@ export function HomePage() {
                 ? 'يمكنك تجربة كلمة بحث أخرى أو اختيار تصنيف آخر.'
                 : 'Try another keyword or category filter.'}
             </p>
+            {allActiveProducts.length === 0 &&
+              (remoteSync.catalogStatus === 'error' || remoteSync.catalogStatus === 'unavailable') && (
+                <div className="flex flex-wrap justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void refreshPublicCatalog()}
+                    className="btn-press inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-xs font-bold text-white"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'إعادة المحاولة' : 'Retry'}</span>
+                  </button>
+                </div>
+              )}
             {allActiveProducts.length > 0 && (
               <div className="flex flex-wrap justify-center gap-2 pt-1">
                 <button
