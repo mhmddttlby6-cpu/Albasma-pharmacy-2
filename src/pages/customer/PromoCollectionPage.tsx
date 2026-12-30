@@ -630,7 +630,7 @@ export function PromoCollectionPage({section}: {section: PromoCollectionType}) {
                 </div>
                 <div>
                   <p className="text-xs font-bold text-[#3E567C]">
-                    {isRtl ? 'رسالة الموسم والولاء' : 'Seasonal Loyalty Note'}
+                    {isRtl ? 'رسالة الموسم ونقاط الهدايا' : 'Seasonal Gift Points Note'}
                   </p>
                   <p className="text-sm font-semibold text-[#1E3140] mt-0.5">
                     {loyaltyConfig.seasonalMessageAr}
@@ -642,7 +642,7 @@ export function PromoCollectionPage({section}: {section: PromoCollectionType}) {
                 onClick={() => navigateCustomer('account')}
                 className="btn-press px-3.5 py-2 rounded-xl bg-white border border-[#CED9EC] text-xs font-bold text-[#3E567C] whitespace-nowrap"
               >
-                {isRtl ? 'عرض حساب الولاء' : 'View Loyalty'}
+                {isRtl ? 'عرض نقاط الهدايا' : 'View Gift Points'}
               </button>
             </div>
           )}

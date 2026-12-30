@@ -327,7 +327,7 @@ export function CheckoutPage() {
           {confirmedOrder.loyaltyPointsEarned ? (
             <div className="mt-4 inline-flex items-center gap-2 bg-[#EAF6F2] text-[#1E6652] px-4 py-2 rounded-xl text-xs font-bold">
               <Award className="w-4 h-4" />
-              <span>اكتسبت {confirmedOrder.loyaltyPointsEarned} نقطة ولاء من هذا الطلب!</span>
+              <span>اكتسبت {confirmedOrder.loyaltyPointsEarned} نقطة هدايا من هذا الطلب!</span>
             </div>
           ) : null}
 
@@ -348,7 +348,7 @@ export function CheckoutPage() {
             )}
             {(confirmedOrder.loyaltyDiscount || 0) > 0 && (
               <div className="flex justify-between text-[#267E66]">
-                <span>خصم استبدال نقاط الولاء:</span>
+                <span>خصم استبدال نقاط الهدايا:</span>
                 <span className="font-bold tabular-nums">-{cur(confirmedOrder.loyaltyDiscount || 0)}</span>
               </div>
             )}
@@ -376,7 +376,7 @@ export function CheckoutPage() {
               onClick={() => navigateCustomer('account')}
               className="btn-press px-5 py-2.5 rounded-xl bg-[#E6F4EF] text-[#1E6652] text-sm font-bold"
             >
-              {isRtl ? 'نقاط الولاء' : 'Loyalty Points'}
+              {isRtl ? 'نقاط الهدايا' : 'Gift Points'}
             </button>
           </div>
         </div>
@@ -410,8 +410,8 @@ export function CheckoutPage() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'لا توجد بوابات دفع إلكتروني. تُطبق العروض والباقات ونقاط الولاء تلقائياً.'
-            : 'Promotions, bundles, and loyalty rewards apply automatically.'}
+            ? 'لا توجد بوابات دفع إلكتروني. تُطبق العروض والباقات ونقاط الهدايا تلقائياً.'
+            : 'Promotions, bundles, and Gift Points apply automatically.'}
         </p>
       </div>
 
@@ -527,7 +527,7 @@ export function CheckoutPage() {
               />
               <div className="text-sm">
                 <span className="font-bold text-[#1E3140]">
-                  استبدال رصيد نقاط الولاء ({loyaltySnapshot.balance} نقطة)
+                  استبدال رصيد نقاط الهدايا ({loyaltySnapshot.balance} نقطة)
                 </span>
                 <p className="text-xs text-[#1E6652] mt-0.5 tabular-nums">
                   يمنحك خصماً فورياً بقيمة {cur(loyaltySnapshot.maxRedeemableValueLyd)} على هذا الطلب.
@@ -681,8 +681,8 @@ export function CheckoutPage() {
           {hasLocalOnlyDiscountDifference && (
             <div className="bg-[#FEF6E7] border border-[#F0D7A6] rounded-xl p-3 text-xs text-[#8A5A1A] leading-relaxed">
               {isRtl
-                ? 'ملاحظة: يتم احتساب إجمالي الطلب الإلكتروني وفق الأسعار والعروض المسجلة على الخادم فقط. نقاط الولاء أو العروض المحفوظة محلياً فقط لا تُخصم تلقائياً عند إرسال الطلب الإلكتروني.'
-                : 'Note: Online orders are priced using server-registered prices and offers only. Loyalty points and local-only offers are not applied automatically on online checkout.'}
+                ? 'ملاحظة: يتم احتساب إجمالي الطلب الإلكتروني وفق الأسعار والعروض المسجلة على الخادم فقط. نقاط الهدايا أو العروض المحفوظة محلياً فقط لا تُخصم تلقائياً عند إرسال الطلب الإلكتروني.'
+                : 'Note: Online orders are priced using server-registered prices and offers only. Gift Points and local-only offers are not applied automatically on online checkout.'}
             </div>
           )}
 

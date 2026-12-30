@@ -38,8 +38,10 @@ export function AdminCategories() {
     categories,
     products,
     adminAuth,
+    categoryMeta,
     uploadMediaAsset,
     saveCategory,
+    saveCategoryMeta,
     deleteCategory,
     reorderCategories,
     notify,
@@ -54,6 +56,7 @@ export function AdminCategories() {
   const [editing, setEditing] = useState<Category | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadingSubId, setUploadingSubId] = useState<string | null>(null);
   const [newSubAr, setNewSubAr] = useState('');
   const [newSubEn, setNewSubEn] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
@@ -180,6 +183,40 @@ export function AdminCategories() {
     });
   };
 
+  const handleSubImageUpload = async (subId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editing) return;
+    if (adminAuth.status === 'authenticated') {
+      setUploadingSubId(subId);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'category',
+        entityId: subId,
+        sortOrder: 0,
+      });
+      setUploadingSubId(null);
+      if (uploaded?.imageUrl) {
+        updateSub(subId, {image: uploaded.imageUrl});
+      }
+      return;
+    }
+    if (file.size > 400 * 1024) {
+      notify(
+        isRtl ? 'حجم الصورة كبير للتخزين المحلي. اختر صورة أصغر من 400 كيلوبايت.' : 'Image too large for local storage.',
+        'warning',
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateSub(subId, {image: reader.result});
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
@@ -188,7 +225,7 @@ export function AdminCategories() {
       return;
     }
     setSaving(true);
-    const ok = await saveCategory({
+    const cleanCat: Category = {
       ...editing,
       nameAr: editing.nameAr.trim(),
       nameEn: editing.nameEn.trim() || editing.nameAr.trim(),
@@ -196,7 +233,28 @@ export function AdminCategories() {
       descriptionAr: editing.descriptionAr.trim(),
       descriptionEn: editing.descriptionEn.trim(),
       image: (editing.image || '').trim(),
-    });
+    };
+    const ok = await saveCategory(cleanCat);
+    if (ok) {
+      const subsMeta: Record<string, {nameAr?: string; nameEn?: string; image?: string; active?: boolean}> = {};
+      for (const s of cleanCat.subcategories) {
+        subsMeta[s.id] = {
+          nameAr: s.nameAr,
+          nameEn: s.nameEn,
+          ...(s.image && !s.image.startsWith('data:') ? {image: s.image} : {}),
+          active: s.active !== false,
+        };
+      }
+      await saveCategoryMeta({
+        ...categoryMeta,
+        [cleanCat.id]: {
+          ...(cleanCat.image && !cleanCat.image.startsWith('data:') ? {image: cleanCat.image} : {}),
+          descriptionAr: cleanCat.descriptionAr,
+          descriptionEn: cleanCat.descriptionEn,
+          subcategories: subsMeta,
+        },
+      });
+    }
     setSaving(false);
     if (ok) setEditing(null);
   };
@@ -588,20 +646,45 @@ export function AdminCategories() {
                   {editing.subcategories.map((sub) => (
                     <div
                       key={sub.id}
-                      className="flex items-center gap-2 bg-[#F7FAFC] border border-[#EDF3F7] rounded-xl p-2"
+                      className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-[#F7FAFC] border border-[#EDF3F7] rounded-xl p-2"
                     >
+                      <label
+                        className={`relative w-11 h-11 rounded-lg overflow-hidden border border-[#DCE7EE] shrink-0 ${
+                          uploadingSubId === sub.id ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                        }`}
+                        title={isRtl ? 'رفع صورة القسم الفرعي' : 'Upload subcategory image'}
+                      >
+                        <CategoryImage
+                          src={sub.image}
+                          alt={sub.nameAr}
+                          iconName={sub.iconName || editing.iconName}
+                          accentTone={editing.accentTone}
+                          className="w-full h-full"
+                          iconClassName="w-4 h-4"
+                        />
+                        <span className="absolute inset-x-0 bottom-0 bg-[#0F2433]/65 text-white text-[9px] text-center py-0.5 leading-none">
+                          {uploadingSubId === sub.id ? '...' : isRtl ? 'صورة' : 'Img'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={uploadingSubId === sub.id}
+                          onChange={(e) => void handleSubImageUpload(sub.id, e)}
+                          className="hidden"
+                        />
+                      </label>
                       <input
                         type="text"
                         value={sub.nameAr}
                         onChange={(e) => updateSub(sub.id, {nameAr: e.target.value})}
-                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#DCE7EE] bg-white text-xs"
+                        className="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-lg border border-[#DCE7EE] bg-white text-xs"
                       />
                       <input
                         type="text"
                         dir="ltr"
                         value={sub.nameEn}
                         onChange={(e) => updateSub(sub.id, {nameEn: e.target.value})}
-                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#DCE7EE] bg-white text-xs"
+                        className="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-lg border border-[#DCE7EE] bg-white text-xs"
                       />
                       <button
                         type="button"

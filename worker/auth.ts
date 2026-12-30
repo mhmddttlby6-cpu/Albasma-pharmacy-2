@@ -334,3 +334,92 @@ export async function requireAdminSession(request: Request, env: Env): Promise<A
   const token = extractSessionCookie(request);
   return verifySessionToken(token, env.SESSION_SECRET);
 }
+
+/* ============================================================================
+ * Customer–Pharmacist Chat Security Helpers
+ * - 256-bit cryptographically secure random access tokens (URL-safe Base64)
+ * - SHA-256 hex hashing (only hash is ever sent to / stored in Google Sheets)
+ * - Dedicated per-IP rate limit buckets for create, message, read, and recover
+ * ========================================================================== */
+
+const CHAT_CREATE_WINDOW_MS = 10 * 60 * 1000;
+const MAX_CHAT_CREATES_PER_WINDOW = 10;
+const CHAT_MSG_WINDOW_MS = 5 * 60 * 1000;
+const MAX_CHAT_MSGS_PER_WINDOW = 40;
+const CHAT_READ_WINDOW_MS = 5 * 60 * 1000;
+const MAX_CHAT_READS_PER_WINDOW = 120;
+const CHAT_RECOVER_WINDOW_MS = 10 * 60 * 1000;
+const MAX_CHAT_RECOVERS_PER_WINDOW = 15;
+
+const chatCreateAttempts = new Map<string, { count: number; resetAt: number }>();
+const chatMessageAttempts = new Map<string, { count: number; resetAt: number }>();
+const chatReadAttempts = new Map<string, { count: number; resetAt: number }>();
+const chatRecoverAttempts = new Map<string, { count: number; resetAt: number }>();
+
+export function generateChatAccessToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return bytesToBase64Url(bytes);
+}
+
+export function generateConversationId(): string {
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return `conv-${hex}`;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export function extractChatToken(request: Request): string | null {
+  const auth = request.headers.get('Authorization');
+  if (auth && auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    if (token) return token;
+  }
+  const custom = request.headers.get('X-Chat-Token');
+  if (custom && custom.trim()) {
+    return custom.trim();
+  }
+  return null;
+}
+
+export function isChatCreateRateLimited(request: Request): boolean {
+  return isRateLimitedInStore(chatCreateAttempts, request, MAX_CHAT_CREATES_PER_WINDOW);
+}
+export function recordChatCreateAttempt(request: Request): void {
+  recordAttemptInStore(chatCreateAttempts, request, CHAT_CREATE_WINDOW_MS);
+}
+
+export function isChatMessageRateLimited(request: Request): boolean {
+  return isRateLimitedInStore(chatMessageAttempts, request, MAX_CHAT_MSGS_PER_WINDOW);
+}
+export function recordChatMessageAttempt(request: Request): void {
+  recordAttemptInStore(chatMessageAttempts, request, CHAT_MSG_WINDOW_MS);
+}
+
+export function isChatReadRateLimited(request: Request): boolean {
+  return isRateLimitedInStore(chatReadAttempts, request, MAX_CHAT_READS_PER_WINDOW);
+}
+export function recordChatReadAttempt(request: Request): void {
+  recordAttemptInStore(chatReadAttempts, request, CHAT_READ_WINDOW_MS);
+}
+
+export function isChatRecoverRateLimited(request: Request): boolean {
+  return isRateLimitedInStore(chatRecoverAttempts, request, MAX_CHAT_RECOVERS_PER_WINDOW);
+}
+export function recordChatRecoverAttempt(request: Request): void {
+  recordAttemptInStore(chatRecoverAttempts, request, CHAT_RECOVER_WINDOW_MS);
+}
+

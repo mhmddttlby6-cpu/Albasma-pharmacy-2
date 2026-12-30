@@ -511,7 +511,7 @@ export function AdminSettings() {
             className="px-3.5 py-2 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
           >
             <option value="offer">عرض وتخفيض</option>
-            <option value="loyalty">نقاط الولاء</option>
+            <option value="loyalty">نقاط الهدايا</option>
             <option value="info">معلومة عامة</option>
             <option value="order">تحديث طلب</option>
           </select>

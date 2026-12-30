@@ -1,5 +1,5 @@
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
-import {DEFAULT_MEN_THEME, DEFAULT_WOMEN_THEME} from '../data/seedData';
+import {DEFAULT_MEN_THEME, DEFAULT_STOREFRONT_CONFIG, DEFAULT_WOMEN_THEME} from '../data/seedData';
 import {
   adjustAdminStock,
   archiveAdminCategory,
@@ -24,12 +24,20 @@ import {
   mergeBrandMediaBackfill,
   mergeSheetSettings,
   parseBrandsSetting,
+  parseCategoryMetaSetting,
   parseGalleryItemsSetting,
+  parseGiftPointsConfigSetting,
+  parsePromoCarouselItemsSetting,
+  parseStorefrontConfigSetting,
   parseTopNavItemsSetting,
   resolveProductPrimaryImage,
   resolveSyncedSettingUpdate,
   serializeBrandsForRemote,
+  serializeCategoryMetaForRemote,
   serializeGalleryItemsForRemote,
+  serializeGiftPointsConfigForRemote,
+  serializePromoCarouselItemsForRemote,
+  serializeStorefrontConfigForRemote,
   serializeTopNavItemsForRemote,
   setAdminCategoryActive,
   setAdminOfferActive,
@@ -56,6 +64,7 @@ import {
   Brand,
   CartItem,
   Category,
+  CategoryMetaMap,
   CustomerNotification,
   CustomerProfile,
   CustomerRoute,
@@ -74,9 +83,11 @@ import {
   Product,
   ProductInquiry,
   PromoBanner,
+  PromoCarouselItem,
   Promotion,
   ShoppingMode,
   StockMovement,
+  StorefrontConfig,
   TopNavItemConfig,
 } from '../types/pharmacy';
 import {calculatePointsForAmount, computeLoyaltySnapshot, LoyaltySnapshot} from '../utils/loyaltyEngine';
@@ -129,6 +140,10 @@ export interface RemoteSyncState {
   gallerySyncedFromRemote: boolean;
   topNavSyncedFromRemote: boolean;
   brandsSyncedFromRemote: boolean;
+  promoCarouselSyncedFromRemote?: boolean;
+  storefrontSyncedFromRemote?: boolean;
+  giftPointsSyncedFromRemote?: boolean;
+  categoryMetaSyncedFromRemote?: boolean;
 }
 
 interface PharmacyContextValue {
@@ -143,10 +158,11 @@ interface PharmacyContextValue {
   adminSection: AdminSection;
   activeProductId: string | null;
   activeBrandId: string | null;
+  activeCategoryId: string | null;
   catalogIntent: CatalogFilterIntent;
   navigateCustomer: (
     route: CustomerRoute,
-    opts?: {productId?: string; brandId?: string; filter?: CatalogFilterIntent},
+    opts?: {productId?: string; brandId?: string; categoryId?: string; filter?: CatalogFilterIntent},
   ) => void;
   navigateAdmin: (section?: AdminSection) => void;
   clearCatalogIntent: () => void;
@@ -162,6 +178,9 @@ interface PharmacyContextValue {
   galleryItems: GalleryItem[];
   homeSections: HomeSectionConfig[];
   topNavItems: TopNavItemConfig[];
+  promoCarouselItems: PromoCarouselItem[];
+  storefrontConfig: StorefrontConfig;
+  categoryMeta: CategoryMetaMap;
   orders: Order[];
   movements: StockMovement[];
   requests: MedicineRequest[];
@@ -279,7 +298,11 @@ interface PharmacyContextValue {
   restoreGalleryItem: (id: string) => Promise<boolean>;
   saveHomeSections: (next: HomeSectionConfig[]) => void;
   saveTopNavItems: (next: TopNavItemConfig[]) => Promise<boolean>;
-  updateLoyaltyConfig: (next: LoyaltyConfig) => void;
+  savePromoCarouselItems: (next: PromoCarouselItem[]) => Promise<boolean>;
+  saveStorefrontConfig: (next: StorefrontConfig) => Promise<boolean>;
+  saveCategoryMeta: (next: CategoryMetaMap) => Promise<boolean>;
+  updateLoyaltyConfig: (next: LoyaltyConfig) => Promise<boolean>;
+  adjustGiftPointsBalance: (delta: number, reasonAr: string) => void;
   saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
   deleteOffer: (offerId: string) => Promise<boolean>;
   toggleOfferActive: (offerId: string) => Promise<boolean>;
@@ -309,6 +332,7 @@ function parseLocationPath(): {
   route: CustomerRoute;
   productId: string | null;
   brandId: string | null;
+  categoryId: string | null;
 } {
   // Normalize trailing slashes so e.g. /product/prod-1/ and /admin/products/ parse identically
   const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
@@ -328,6 +352,7 @@ function parseLocationPath(): {
       'inventory',
       'orders',
       'inquiries',
+      'chat',
       'loyalty',
       'reports',
       'settings',
@@ -338,6 +363,7 @@ function parseLocationPath(): {
       route: 'home',
       productId: null,
       brandId: null,
+      categoryId: null,
     };
   }
   if (lower.startsWith('/product/')) {
@@ -349,6 +375,7 @@ function parseLocationPath(): {
       route: productId ? 'product' : 'shop',
       productId,
       brandId: null,
+      categoryId: null,
     };
   }
   if (lower.startsWith('/brand/')) {
@@ -360,6 +387,19 @@ function parseLocationPath(): {
       route: brandId ? 'brand' : 'brands',
       productId: null,
       brandId,
+      categoryId: null,
+    };
+  }
+  if (lower.startsWith('/category/')) {
+    const rawId = normalized.slice('/category/'.length).split('/')[0] || '';
+    const categoryId = rawId ? safeDecodeSegment(rawId) : null;
+    return {
+      isAdmin: false,
+      adminSection: 'overview',
+      route: categoryId ? 'category' : 'shop',
+      productId: null,
+      brandId: null,
+      categoryId,
     };
   }
   const map: Record<string, CustomerRoute> = {
@@ -375,6 +415,7 @@ function parseLocationPath(): {
     '/checkout': 'checkout',
     '/account': 'account',
     '/request': 'request',
+    '/chat': 'chat',
     '/info': 'info',
   };
   return {
@@ -383,6 +424,7 @@ function parseLocationPath(): {
     route: map[lower] || 'home',
     productId: null,
     brandId: null,
+    categoryId: null,
   };
 }
 
@@ -396,6 +438,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [adminSection, setAdminSection] = useState<AdminSection>(initialRoute.adminSection);
   const [activeProductId, setActiveProductId] = useState<string | null>(initialRoute.productId);
   const [activeBrandId, setActiveBrandId] = useState<string | null>(initialRoute.brandId);
+  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(initialRoute.categoryId);
   const [catalogIntent, setCatalogIntent] = useState<CatalogFilterIntent>({});
   const [isRouteLoading, setIsRouteLoading] = useState(false);
 
@@ -409,6 +452,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [galleryItems, setGalleryItems] = useState<GalleryItem[]>(initial.gallery);
   const [homeSections, setHomeSections] = useState<HomeSectionConfig[]>(initial.homeSections);
   const [topNavItems, setTopNavItems] = useState<TopNavItemConfig[]>(initial.topNavItems);
+  const [promoCarouselItems, setPromoCarouselItems] = useState<PromoCarouselItem[]>(initial.promoCarouselItems);
+  const [storefrontConfig, setStorefrontConfig] = useState<StorefrontConfig>(initial.storefrontConfig);
+  const [categoryMeta, setCategoryMeta] = useState<CategoryMetaMap>(initial.categoryMeta);
   const [orders, setOrders] = useState<Order[]>(initial.orders);
   const [movements, setMovements] = useState<StockMovement[]>(initial.movements);
   const [requests, setRequests] = useState<MedicineRequest[]>(initial.requests);
@@ -479,6 +525,15 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     pharmacyRepository.save('topNavItems', topNavItems);
   }, [topNavItems]);
   useEffect(() => {
+    pharmacyRepository.save('promoCarouselItems', promoCarouselItems);
+  }, [promoCarouselItems]);
+  useEffect(() => {
+    pharmacyRepository.save('storefrontConfig', storefrontConfig);
+  }, [storefrontConfig]);
+  useEffect(() => {
+    pharmacyRepository.save('categoryMeta', categoryMeta);
+  }, [categoryMeta]);
+  useEffect(() => {
     pharmacyRepository.save('orders', orders);
   }, [orders]);
   useEffect(() => {
@@ -540,6 +595,59 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     root.style.setProperty('--theme-border-tint', palette.borderTint);
   }, [shoppingMode, settings.menTheme, settings.womenTheme]);
 
+  // Apply unified StorefrontConfig CSS tokens globally (only overrides defaults cleanly)
+  useEffect(() => {
+    const root = document.documentElement;
+    const cfg = storefrontConfig;
+    const fontMap: Record<StorefrontConfig['fontFamily'], string> = {
+      Tajawal: '"Tajawal", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      Cairo: '"Cairo", "Tajawal", system-ui, sans-serif',
+      'IBM Plex Sans Arabic': '"IBM Plex Sans Arabic", "Tajawal", system-ui, sans-serif',
+      system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    };
+    const shadowMap: Record<StorefrontConfig['shadowLevel'], string> = {
+      none: 'none',
+      sm: '0 1px 2px rgba(15, 36, 51, 0.06)',
+      md: '0 6px 18px rgba(15, 36, 51, 0.10)',
+    };
+    root.style.setProperty('--sf-primary', cfg.primaryColor);
+    root.style.setProperty('--sf-primary-hover', cfg.primaryHoverColor);
+    root.style.setProperty('--sf-secondary', cfg.secondaryColor);
+    root.style.setProperty('--sf-accent', cfg.accentColor);
+    root.style.setProperty('--sf-bg', cfg.backgroundColor);
+    root.style.setProperty('--sf-surface', cfg.surfaceColor);
+    root.style.setProperty('--sf-text', cfg.textColor);
+    root.style.setProperty('--sf-muted', cfg.mutedTextColor);
+    root.style.setProperty('--sf-btn-bg', cfg.buttonBgColor);
+    root.style.setProperty('--sf-btn-text', cfg.buttonTextColor);
+    root.style.setProperty('--sf-border', cfg.borderColor);
+    root.style.setProperty('--sf-radius', `${cfg.borderRadiusPx}px`);
+    root.style.setProperty('--sf-shadow', shadowMap[cfg.shadowLevel] || shadowMap.sm);
+    root.style.setProperty('--sf-font', fontMap[cfg.fontFamily] || fontMap.Tajawal);
+    root.style.setProperty('--sf-heading-size', `${cfg.headingSizePx}px`);
+    root.style.setProperty('--sf-body-size', `${cfg.bodySizePx}px`);
+    root.style.setProperty('--sf-header-h', `${cfg.headerHeightPx}px`);
+    root.style.setProperty('--sf-logo-h', `${cfg.logoSizePx}px`);
+    root.style.setProperty('--sf-cat-icon', `${cfg.categoryIconSizePx}px`);
+    root.style.setProperty('--sf-cat-width', `${cfg.categoryCardWidthPx}px`);
+    root.style.setProperty('--sf-card-width', `${cfg.productCardWidthPx}px`);
+    root.style.setProperty('--sf-card-img-h', `${cfg.productImageHeightPx}px`);
+    root.style.setProperty('--sf-promo-h', `${cfg.promoHeightPx}px`);
+    root.style.setProperty('--sf-btn-h', `${cfg.buttonHeightPx}px`);
+    root.style.setProperty('--sf-section-py', `${cfg.sectionPaddingYPx}px`);
+    root.style.setProperty('--sf-section-gap', `${cfg.sectionGapPx}px`);
+    if (cfg.primaryColor && cfg.primaryColor !== DEFAULT_STOREFRONT_CONFIG.primaryColor) {
+      root.style.setProperty('--theme-primary', cfg.primaryColor);
+      root.style.setProperty('--theme-primary-hover', cfg.primaryHoverColor);
+    }
+    if (cfg.accentColor && cfg.accentColor !== DEFAULT_STOREFRONT_CONFIG.accentColor) {
+      root.style.setProperty('--theme-accent', cfg.accentColor);
+    }
+    if (cfg.backgroundColor && cfg.backgroundColor !== DEFAULT_STOREFRONT_CONFIG.backgroundColor) {
+      root.style.setProperty('--theme-canvas-tint', cfg.backgroundColor);
+    }
+  }, [storefrontConfig]);
+
   useEffect(() => {
     const onPop = () => {
       const parsed = parseLocationPath();
@@ -548,6 +656,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setCustomerRoute(parsed.route);
       setActiveProductId(parsed.productId);
       setActiveBrandId(parsed.brandId);
+      setActiveCategoryId(parsed.categoryId);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -739,6 +848,10 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
       const remoteTopNav = parseTopNavItemsSetting(remoteSettings);
       const remoteBrands = parseBrandsSetting(remoteSettings);
+      const remotePromoCarousel = parsePromoCarouselItemsSetting(remoteSettings);
+      const remoteStorefront = parseStorefrontConfigSetting(remoteSettings);
+      const remoteGiftPoints = parseGiftPointsConfigSetting(remoteSettings);
+      const remoteCategoryMeta = parseCategoryMetaSetting(remoteSettings);
       const remotePromoConfig = parsePromotionsConfigSetting(remoteSettings);
 
       setProducts((prev) => {
@@ -747,9 +860,29 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       });
       setCategories((prev) => {
         const byId = new Map(prev.map((c) => [c.id, c]));
-        return remoteCategories.map((row, idx) =>
-          mapSheetCategoryToFrontend(row, byId.get(String(row.id || '')), idx),
-        );
+        return remoteCategories.map((row, idx) => {
+          const base = mapSheetCategoryToFrontend(row, byId.get(String(row.id || '')), idx);
+          const meta = remoteCategoryMeta?.[base.id];
+          if (!meta) return base;
+          return {
+            ...base,
+            image: base.image || meta.image || '',
+            descriptionAr: base.descriptionAr || meta.descriptionAr || '',
+            descriptionEn: base.descriptionEn || meta.descriptionEn || '',
+            subcategories: base.subcategories.map((sub) => {
+              const sm = meta.subcategories?.[sub.id];
+              return sm
+                ? {
+                    ...sub,
+                    nameAr: sm.nameAr || sub.nameAr,
+                    nameEn: sm.nameEn || sub.nameEn,
+                    image: sm.image || sub.image || '',
+                    active: sm.active !== undefined ? sm.active : sub.active,
+                  }
+                : sub;
+            }),
+          };
+        });
       });
       setOffers((prev) => {
         const byId = new Map(prev.map((o) => [o.id, o]));
@@ -762,6 +895,24 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
       setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
       setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
+      setPromoCarouselItems((prev) => resolveSyncedSettingUpdate(remotePromoCarousel, prev));
+      if (remoteStorefront !== null) {
+        setStorefrontConfig((prev) => ({
+          ...prev,
+          ...remoteStorefront,
+          sectionVisibility: {
+            ...prev.sectionVisibility,
+            ...(remoteStorefront.sectionVisibility || {}),
+          },
+        }));
+      }
+      if (remoteGiftPoints !== null) {
+        setLoyaltyConfig((prev) => ({
+          ...prev,
+          ...remoteGiftPoints,
+        }));
+      }
+      setCategoryMeta((prev) => resolveSyncedSettingUpdate(remoteCategoryMeta, prev));
       setMediaAssets(remoteMedia);
       applyMediaHydration(remoteMedia);
       setRemoteSync((prev) => ({
@@ -773,6 +924,10 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         gallerySyncedFromRemote: remoteGallery !== null,
         topNavSyncedFromRemote: remoteTopNav !== null,
         brandsSyncedFromRemote: remoteBrands !== null,
+        promoCarouselSyncedFromRemote: remotePromoCarousel !== null,
+        storefrontSyncedFromRemote: remoteStorefront !== null,
+        giftPointsSyncedFromRemote: remoteGiftPoints !== null,
+        categoryMetaSyncedFromRemote: remoteCategoryMeta !== null,
       }));
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
@@ -835,9 +990,57 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
       const remoteTopNav = parseTopNavItemsSetting(remoteSettings);
       const remoteBrands = parseBrandsSetting(remoteSettings);
+      const remotePromoCarousel = parsePromoCarouselItemsSetting(remoteSettings);
+      const remoteStorefront = parseStorefrontConfigSetting(remoteSettings);
+      const remoteGiftPoints = parseGiftPointsConfigSetting(remoteSettings);
+      const remoteCategoryMeta = parseCategoryMetaSetting(remoteSettings);
       setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
       setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
       setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
+      setPromoCarouselItems((prev) => resolveSyncedSettingUpdate(remotePromoCarousel, prev));
+      if (remoteStorefront !== null) {
+        setStorefrontConfig((prev) => ({
+          ...prev,
+          ...remoteStorefront,
+          sectionVisibility: {
+            ...prev.sectionVisibility,
+            ...(remoteStorefront.sectionVisibility || {}),
+          },
+        }));
+      }
+      if (remoteGiftPoints !== null) {
+        setLoyaltyConfig((prev) => ({
+          ...prev,
+          ...remoteGiftPoints,
+        }));
+      }
+      setCategoryMeta((prev) => resolveSyncedSettingUpdate(remoteCategoryMeta, prev));
+      if (remoteCategoryMeta) {
+        setCategories((prev) =>
+          prev.map((cat) => {
+            const meta = remoteCategoryMeta[cat.id];
+            if (!meta) return cat;
+            return {
+              ...cat,
+              image: cat.image || meta.image || '',
+              descriptionAr: cat.descriptionAr || meta.descriptionAr || '',
+              descriptionEn: cat.descriptionEn || meta.descriptionEn || '',
+              subcategories: cat.subcategories.map((sub) => {
+                const sm = meta.subcategories?.[sub.id];
+                return sm
+                  ? {
+                      ...sub,
+                      nameAr: sm.nameAr || sub.nameAr,
+                      nameEn: sm.nameEn || sub.nameEn,
+                      image: sm.image || sub.image || '',
+                      active: sm.active !== undefined ? sm.active : sub.active,
+                    }
+                  : sub;
+              }),
+            };
+          }),
+        );
+      }
       setMediaAssets(activeRemoteMedia);
       applyMediaHydration(activeRemoteMedia);
 
@@ -852,6 +1055,10 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         gallerySyncedFromRemote: remoteGallery !== null,
         topNavSyncedFromRemote: remoteTopNav !== null,
         brandsSyncedFromRemote: remoteBrands !== null,
+        promoCarouselSyncedFromRemote: remotePromoCarousel !== null,
+        storefrontSyncedFromRemote: remoteStorefront !== null,
+        giftPointsSyncedFromRemote: remoteGiftPoints !== null,
+        categoryMetaSyncedFromRemote: remoteCategoryMeta !== null,
       });
     } catch (err) {
       const message =
@@ -1144,12 +1351,13 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const navigateCustomer = useCallback(
     (
       route: CustomerRoute,
-      opts?: {productId?: string; brandId?: string; filter?: CatalogFilterIntent},
+      opts?: {productId?: string; brandId?: string; categoryId?: string; filter?: CatalogFilterIntent},
     ) => {
       setIsAdmin(false);
       setCustomerRoute(route);
       if (opts?.productId !== undefined) setActiveProductId(opts.productId);
       if (opts?.brandId !== undefined) setActiveBrandId(opts.brandId);
+      if (opts?.categoryId !== undefined) setActiveCategoryId(opts.categoryId);
       if (opts?.filter) setCatalogIntent(opts.filter);
       else if (route !== 'shop') setCatalogIntent({});
 
@@ -1160,6 +1368,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
           ? `/product/${opts.productId}`
           : route === 'brand' && opts?.brandId
           ? `/brand/${opts.brandId}`
+          : route === 'category' && opts?.categoryId
+          ? `/category/${opts.categoryId}`
           : `/${route}`;
       try {
         if (window.location.pathname !== path) {
@@ -2161,10 +2371,154 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [adminAuth.status, handleAdminApiError, notify],
   );
 
+  const savePromoCarouselItems = useCallback(
+    async (next: PromoCarouselItem[]): Promise<boolean> => {
+      const normalized = next.map((item, idx) => ({...item, order: idx + 1}));
+      if (adminAuth.status === 'authenticated') {
+        const hasBase64 = normalized.some(
+          (i) => i.imageUrl && i.imageUrl.trim().toLowerCase().startsWith('data:'),
+        );
+        if (hasBase64) {
+          notify(
+            'لا يمكن مزامنة صور Base64 محلية. يرجى رفع الصورة إلى Google Drive أو استخدام رابط HTTPS.',
+            'warning',
+          );
+          return false;
+        }
+        try {
+          await saveAdminSettings({
+            promoCarouselItems: serializePromoCarouselItemsForRemote(normalized),
+          });
+          setPromoCarouselItems(normalized);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            promoCarouselSyncedFromRemote: true,
+          }));
+          notify('تم حفظ الشرائح الترويجية ومزامنتها عبر جميع الأجهزة بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة الشرائح الترويجية مع Google Sheets.');
+          return false;
+        }
+      }
+
+      setPromoCarouselItems(normalized);
+      notify('تم حفظ الشرائح الترويجية محلياً في هذا المتصفح فقط (المزامنة المركزية غير متاحة).', 'warning');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const saveStorefrontConfig = useCallback(
+    async (next: StorefrontConfig): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({
+            storefrontConfig: serializeStorefrontConfigForRemote(next),
+          });
+          setStorefrontConfig(next);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            storefrontSyncedFromRemote: true,
+          }));
+          notify('تم نشر تخصيصات واجهة المتجر ومزامنتها عبر جميع الأجهزة بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة تخصيصات الواجهة مع Google Sheets.');
+          return false;
+        }
+      }
+
+      setStorefrontConfig(next);
+      notify('تم حفظ تخصيصات الواجهة محلياً في هذا المتصفح فقط.', 'warning');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const saveCategoryMeta = useCallback(
+    async (next: CategoryMetaMap): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({
+            categoryMeta: serializeCategoryMetaForRemote(next),
+          });
+          setCategoryMeta(next);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            categoryMetaSyncedFromRemote: true,
+          }));
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة صور وبيانات الأقسام الفرعية.');
+          return false;
+        }
+      }
+      setCategoryMeta(next);
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError],
+  );
+
   const updateLoyaltyConfig = useCallback(
-    (next: LoyaltyConfig) => {
+    async (next: LoyaltyConfig): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({
+            giftPointsConfig: serializeGiftPointsConfigForRemote(next),
+          });
+          setLoyaltyConfig(next);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            giftPointsSyncedFromRemote: true,
+          }));
+          notify('تم حفظ إعدادات نقاط الهدايا ومزامنتها عبر جميع الأجهزة بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة إعدادات نقاط الهدايا مع Google Sheets.');
+          return false;
+        }
+      }
       setLoyaltyConfig(next);
-      notify('تم حفظ قواعد برنامج الولاء والمكافآت.', 'success');
+      notify('تم حفظ إعدادات نقاط الهدايا محلياً في هذا المتصفح فقط.', 'warning');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const adjustGiftPointsBalance = useCallback(
+    (delta: number, reasonAr: string) => {
+      const amount = Math.round(Number(delta) || 0);
+      if (amount === 0) return;
+      const cleanReason = reasonAr.trim() || (amount > 0 ? 'تعديل يدوي بإضافة نقاط هدايا' : 'تعديل يدوي بخصم نقاط هدايا');
+      setCustomerProfile((prev) => {
+        if (amount > 0) {
+          return {...prev, bonusPoints: Math.max(0, (prev.bonusPoints || 0) + amount)};
+        }
+        return {...prev, redeemedPoints: Math.max(0, (prev.redeemedPoints || 0) + Math.abs(amount))};
+      });
+      const tx: LoyaltyTransaction = {
+        id: `gp-adj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: new Date().toISOString().split('T')[0],
+        type: 'adjust',
+        points: amount,
+        descriptionAr: cleanReason,
+      };
+      setLoyaltyTransactions((prev) => [tx, ...prev]);
+      notify(
+        amount > 0
+          ? `تمت إضافة ${amount} نقطة هدايا وتسجيلها في السجل.`
+          : `تم خصم ${Math.abs(amount)} نقطة هدايا وتسجيلها في السجل.`,
+        'success',
+      );
     },
     [notify],
   );
@@ -2301,6 +2655,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     setGalleryItems(fresh.gallery);
     setHomeSections(fresh.homeSections);
     setTopNavItems(fresh.topNavItems);
+    setPromoCarouselItems(fresh.promoCarouselItems);
+    setStorefrontConfig(fresh.storefrontConfig);
+    setCategoryMeta(fresh.categoryMeta);
     setOrders(fresh.orders);
     setMovements(fresh.movements);
     setRequests(fresh.requests);
@@ -2327,6 +2684,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     adminSection,
     activeProductId,
     activeBrandId,
+    activeCategoryId,
     catalogIntent,
     navigateCustomer,
     navigateAdmin,
@@ -2341,6 +2699,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     galleryItems,
     homeSections,
     topNavItems,
+    promoCarouselItems,
+    storefrontConfig,
+    categoryMeta,
     orders,
     movements,
     requests,
@@ -2414,7 +2775,11 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     restoreGalleryItem,
     saveHomeSections,
     saveTopNavItems,
+    savePromoCarouselItems,
+    saveStorefrontConfig,
+    saveCategoryMeta,
     updateLoyaltyConfig,
+    adjustGiftPointsBalance,
     saveOffer,
     deleteOffer,
     toggleOfferActive,

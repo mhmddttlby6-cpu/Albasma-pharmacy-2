@@ -3,11 +3,23 @@ import type { PublicMediaAsset } from './mediaApi';
 import {
   Brand,
   Category,
+  CategoryMetaMap,
   GalleryCategory,
   GalleryItem,
+  GiftRewardItem,
+  LoyaltyConfig,
   Offer,
   PharmacySettings,
   Product,
+  PromoAspectRatio,
+  PromoCarouselItem,
+  PromoCarouselItemType,
+  PromoCarouselTargetType,
+  PromoTextPosition,
+  StorefrontConfig,
+  StorefrontFontFamily,
+  StorefrontSectionKey,
+  StorefrontShadowLevel,
   TargetAudience,
   TopNavIconName,
   TopNavItemConfig,
@@ -739,6 +751,429 @@ export function mergeBrandMediaBackfill(brands: Brand[], activeMedia: PublicMedi
     const url = latestBrandImageById.get(brand.id);
     return url ? {...brand, logo: url} : brand;
   });
+}
+
+const VALID_PROMO_ITEM_TYPES = new Set<PromoCarouselItemType>([
+  'offer',
+  'discount',
+  'bundle',
+  'event',
+  'seasonal',
+  'custom',
+]);
+const VALID_PROMO_TARGET_TYPES = new Set<PromoCarouselTargetType>([
+  'offers',
+  'discounts',
+  'bundles',
+  'events',
+  'brands',
+  'brand',
+  'category',
+  'product',
+  'shop',
+  'request',
+  'info',
+  'url',
+]);
+const VALID_PROMO_TEXT_POSITIONS = new Set<PromoTextPosition>(['bottom', 'center', 'top']);
+const VALID_PROMO_ASPECT_RATIOS = new Set<PromoAspectRatio>([
+  '16/9',
+  '16/7',
+  '21/9',
+  '4/3',
+  '3/2',
+  '1/1',
+]);
+const VALID_STOREFRONT_SECTIONS = new Set<StorefrontSectionKey>([
+  'promo_carousel',
+  'quick_contact',
+  'categories',
+  'featured_products',
+  'discounted_products',
+  'new_arrivals',
+  'brands',
+  'trust_strip',
+]);
+const VALID_STOREFRONT_FONTS = new Set<StorefrontFontFamily>([
+  'Tajawal',
+  'Cairo',
+  'IBM Plex Sans Arabic',
+  'system',
+]);
+const VALID_STOREFRONT_SHADOWS = new Set<StorefrontShadowLevel>(['none', 'sm', 'md']);
+const SAFE_HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function parseJsonRowObject(rows: SheetSettingRow[], key: string): unknown | undefined {
+  const entry = rows.find((r) => String(r.key || '').trim() === key);
+  if (!entry) return undefined;
+  let parsed: unknown = entry.value;
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    if (!trimmed) return null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  return parsed;
+}
+
+export function parsePromoCarouselItemsSetting(rows: SheetSettingRow[]): PromoCarouselItem[] | null {
+  const parsed = parseJsonRowObject(rows, 'promoCarouselItems');
+  if (parsed === undefined) return null;
+  if (parsed === null) return [];
+  if (!Array.isArray(parsed)) return null;
+
+  const out: PromoCarouselItem[] = [];
+  const seen = new Set<string>();
+  parsed.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    if (!id || seen.has(id)) return;
+    const rawImage = typeof obj.imageUrl === 'string' ? obj.imageUrl.trim() : '';
+    const imageUrl = rawImage && isRemoteSafeImageUrl(rawImage) ? rawImage : '';
+    const type = String(obj.type || 'custom').trim().toLowerCase() as PromoCarouselItemType;
+    const targetType = String(obj.targetType || 'offers').trim().toLowerCase() as PromoCarouselTargetType;
+    const textPosition = String(obj.textPosition || 'bottom').trim().toLowerCase() as PromoTextPosition;
+    const aspectRatio = String(obj.aspectRatio || '16/9').trim() as PromoAspectRatio;
+    const overlayColor = typeof obj.overlayColor === 'string' && SAFE_HEX_RE.test(obj.overlayColor.trim())
+      ? obj.overlayColor.trim()
+      : '#0F2433';
+    const textColor = typeof obj.textColor === 'string' && SAFE_HEX_RE.test(obj.textColor.trim())
+      ? obj.textColor.trim()
+      : '#FFFFFF';
+
+    seen.add(id);
+    out.push({
+      id,
+      type: VALID_PROMO_ITEM_TYPES.has(type) ? type : 'custom',
+      titleAr: String(obj.titleAr || '').trim(),
+      titleEn: String(obj.titleEn || '').trim(),
+      subtitleAr: String(obj.subtitleAr || '').trim(),
+      subtitleEn: String(obj.subtitleEn || '').trim(),
+      ctaLabelAr: String(obj.ctaLabelAr || '').trim(),
+      ctaLabelEn: String(obj.ctaLabelEn || '').trim(),
+      imageUrl,
+      targetType: VALID_PROMO_TARGET_TYPES.has(targetType) ? targetType : 'offers',
+      targetValue: String(obj.targetValue || '').trim(),
+      textPosition: VALID_PROMO_TEXT_POSITIONS.has(textPosition) ? textPosition : 'bottom',
+      overlayColor,
+      overlayOpacity: Math.max(0, Math.min(100, Math.round(Number(obj.overlayOpacity ?? 58) || 0))),
+      textColor,
+      titleSizePx: Math.max(12, Math.min(36, Math.round(Number(obj.titleSizePx ?? 18) || 18))),
+      subtitleSizePx: Math.max(10, Math.min(24, Math.round(Number(obj.subtitleSizePx ?? 12) || 12))),
+      cardWidthPx: Math.max(180, Math.min(960, Math.round(Number(obj.cardWidthPx ?? 320) || 320))),
+      cardHeightPx: Math.max(100, Math.min(520, Math.round(Number(obj.cardHeightPx ?? 190) || 190))),
+      aspectRatio: VALID_PROMO_ASPECT_RATIOS.has(aspectRatio) ? aspectRatio : '16/9',
+      borderRadiusPx: Math.max(0, Math.min(40, Math.round(Number(obj.borderRadiusPx ?? 16) || 16))),
+      visible: parseBoolFlag(obj.visible, true),
+      order: Number.isFinite(Number(obj.order)) ? Math.floor(Number(obj.order)) : idx + 1,
+    });
+  });
+
+  return out.sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+export function serializePromoCarouselItemsForRemote(items: PromoCarouselItem[]): string {
+  const normalized = [...items]
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map((item, idx) => ({
+      ...item,
+      id: item.id.trim(),
+      imageUrl: item.imageUrl ? item.imageUrl.trim() : '',
+      order: idx + 1,
+    }));
+  return JSON.stringify(normalized);
+}
+
+export function parseStorefrontConfigSetting(rows: SheetSettingRow[]): Partial<StorefrontConfig> | null {
+  const parsed = parseJsonRowObject(rows, 'storefrontConfig');
+  if (parsed === undefined || parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+  const obj = parsed as Record<string, unknown>;
+  const out: Partial<StorefrontConfig> = {};
+
+  if (Array.isArray(obj.sectionOrder)) {
+    const order: StorefrontSectionKey[] = [];
+    for (const raw of obj.sectionOrder) {
+      const k = String(raw || '').trim() as StorefrontSectionKey;
+      if (VALID_STOREFRONT_SECTIONS.has(k) && !order.includes(k)) order.push(k);
+    }
+    for (const k of VALID_STOREFRONT_SECTIONS) {
+      if (!order.includes(k)) order.push(k);
+    }
+    out.sectionOrder = order;
+  }
+
+  if (obj.sectionVisibility && typeof obj.sectionVisibility === 'object' && !Array.isArray(obj.sectionVisibility)) {
+    const rawVis = obj.sectionVisibility as Record<string, unknown>;
+    const vis: Partial<Record<StorefrontSectionKey, boolean>> = {};
+    for (const k of VALID_STOREFRONT_SECTIONS) {
+      if (rawVis[k] !== undefined) vis[k] = parseBoolFlag(rawVis[k], true);
+    }
+    out.sectionVisibility = vis as Record<StorefrontSectionKey, boolean>;
+  }
+
+  if (obj.featuredLayout === 'carousel' || obj.featuredLayout === 'grid') {
+    out.featuredLayout = obj.featuredLayout;
+  }
+  if (obj.featuredMobileCols !== undefined) {
+    out.featuredMobileCols = Number(obj.featuredMobileCols) === 2 ? 2 : 3;
+  }
+  if (obj.featuredDesktopCols !== undefined) {
+    const n = Number(obj.featuredDesktopCols);
+    out.featuredDesktopCols = n === 4 ? 4 : n === 6 ? 6 : 5;
+  }
+  if (obj.carouselAutoplay !== undefined) out.carouselAutoplay = parseBoolFlag(obj.carouselAutoplay, true);
+  if (obj.showTopStrip !== undefined) out.showTopStrip = parseBoolFlag(obj.showTopStrip, true);
+
+  const numKeys: Array<keyof StorefrontConfig> = [
+    'carouselIntervalMs',
+    'sectionPaddingYPx',
+    'sectionGapPx',
+    'logoSizePx',
+    'headerHeightPx',
+    'categoryIconSizePx',
+    'categoryCardWidthPx',
+    'productCardWidthPx',
+    'productImageHeightPx',
+    'promoHeightPx',
+    'buttonHeightPx',
+    'borderRadiusPx',
+    'headingSizePx',
+    'bodySizePx',
+  ];
+  for (const key of numKeys) {
+    const val = Number(obj[key]);
+    if (obj[key] !== undefined && Number.isFinite(val)) {
+      (out as Record<string, unknown>)[key] = Math.round(val);
+    }
+  }
+
+  const colorKeys: Array<keyof StorefrontConfig> = [
+    'primaryColor',
+    'primaryHoverColor',
+    'secondaryColor',
+    'accentColor',
+    'backgroundColor',
+    'surfaceColor',
+    'textColor',
+    'mutedTextColor',
+    'buttonBgColor',
+    'buttonTextColor',
+    'borderColor',
+  ];
+  for (const key of colorKeys) {
+    const raw = obj[key];
+    if (typeof raw === 'string' && SAFE_HEX_RE.test(raw.trim())) {
+      (out as Record<string, unknown>)[key] = raw.trim();
+    }
+  }
+
+  if (typeof obj.fontFamily === 'string' && VALID_STOREFRONT_FONTS.has(obj.fontFamily as StorefrontFontFamily)) {
+    out.fontFamily = obj.fontFamily as StorefrontFontFamily;
+  }
+  if (typeof obj.shadowLevel === 'string' && VALID_STOREFRONT_SHADOWS.has(obj.shadowLevel as StorefrontShadowLevel)) {
+    out.shadowLevel = obj.shadowLevel as StorefrontShadowLevel;
+  }
+
+  const textKeys: Array<keyof StorefrontConfig> = [
+    'pharmacyNameAr',
+    'pharmacyNameEn',
+    'searchPlaceholderAr',
+    'searchPlaceholderEn',
+    'featuredHeadingAr',
+    'featuredHeadingEn',
+    'viewAllProductsLabelAr',
+    'viewAllProductsLabelEn',
+    'categoriesHeadingAr',
+    'categoriesHeadingEn',
+    'discountedHeadingAr',
+    'discountedHeadingEn',
+    'newArrivalsHeadingAr',
+    'newArrivalsHeadingEn',
+    'brandsHeadingAr',
+    'brandsHeadingEn',
+    'contactPharmacyLabelAr',
+    'contactPharmacyLabelEn',
+    'chatPharmacistLabelAr',
+    'chatPharmacistLabelEn',
+    'navHomeLabelAr',
+    'navHomeLabelEn',
+    'navShopLabelAr',
+    'navShopLabelEn',
+    'navOffersLabelAr',
+    'navOffersLabelEn',
+    'navCartLabelAr',
+    'navCartLabelEn',
+    'navAccountLabelAr',
+    'navAccountLabelEn',
+  ];
+  for (const key of textKeys) {
+    if (typeof obj[key] === 'string') {
+      (out as Record<string, unknown>)[key] = (obj[key] as string).trim();
+    }
+  }
+
+  if (Array.isArray(obj.featuredProductIds)) {
+    out.featuredProductIds = obj.featuredProductIds
+      .map((id) => String(id || '').trim())
+      .filter(Boolean);
+  }
+
+  return out;
+}
+
+export function serializeStorefrontConfigForRemote(cfg: StorefrontConfig): string {
+  return JSON.stringify(cfg);
+}
+
+export function parseGiftPointsConfigSetting(rows: SheetSettingRow[]): Partial<LoyaltyConfig> | null {
+  const parsed = parseJsonRowObject(rows, 'giftPointsConfig');
+  if (parsed === undefined || parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const out: Partial<LoyaltyConfig> = {};
+
+  if (obj.enabled !== undefined) out.enabled = parseBoolFlag(obj.enabled, true);
+  if (obj.expiryEnabled !== undefined) out.expiryEnabled = parseBoolFlag(obj.expiryEnabled, false);
+  const numFields: Array<keyof LoyaltyConfig> = [
+    'pointsPerAmount',
+    'amountUnitLyd',
+    'redeemPointsUnit',
+    'redeemValueLyd',
+    'minRedeemPoints',
+    'silverThresholdPts',
+    'goldThresholdPts',
+    'repeatOrderDiscountPercent',
+    'repeatOrderMinCount',
+    'birthdayBonusPoints',
+    'pointsExpiryDays',
+  ];
+  for (const key of numFields) {
+    const num = Number(obj[key]);
+    if (obj[key] !== undefined && Number.isFinite(num)) {
+      (out as Record<string, unknown>)[key] = num;
+    }
+  }
+  if (typeof obj.seasonalMessageAr === 'string') {
+    out.seasonalMessageAr = obj.seasonalMessageAr.trim();
+  }
+  if (Array.isArray(obj.rewards)) {
+    const rewards: GiftRewardItem[] = [];
+    const seen = new Set<string>();
+    for (const raw of obj.rewards) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const id = String(r.id || '').trim();
+      const titleAr = String(r.titleAr || '').trim();
+      const titleEn = String(r.titleEn || '').trim();
+      if (!id || seen.has(id) || (!titleAr && !titleEn)) continue;
+      seen.add(id);
+      rewards.push({
+        id,
+        titleAr: titleAr || titleEn,
+        titleEn: titleEn || titleAr,
+        descriptionAr: String(r.descriptionAr || '').trim(),
+        descriptionEn: String(r.descriptionEn || '').trim(),
+        pointsCost: Math.max(1, Math.round(Number(r.pointsCost || 100))),
+        active: parseBoolFlag(r.active, true),
+      });
+    }
+    out.rewards = rewards;
+  }
+  return out;
+}
+
+export function serializeGiftPointsConfigForRemote(cfg: LoyaltyConfig): string {
+  return JSON.stringify({
+    enabled: Boolean(cfg.enabled),
+    pointsPerAmount: Math.max(0, Math.round(Number(cfg.pointsPerAmount) || 0)),
+    amountUnitLyd: Math.max(1, Math.round(Number(cfg.amountUnitLyd) || 1)),
+    redeemPointsUnit: Math.max(1, Math.round(Number(cfg.redeemPointsUnit) || 1)),
+    redeemValueLyd: Math.max(0, Number(cfg.redeemValueLyd) || 0),
+    minRedeemPoints: Math.max(1, Math.round(Number(cfg.minRedeemPoints) || 1)),
+    silverThresholdPts: Math.max(1, Math.round(Number(cfg.silverThresholdPts) || 1)),
+    goldThresholdPts: Math.max(2, Math.round(Number(cfg.goldThresholdPts) || 2)),
+    repeatOrderDiscountPercent: Math.max(0, Math.min(100, Number(cfg.repeatOrderDiscountPercent) || 0)),
+    repeatOrderMinCount: Math.max(1, Math.round(Number(cfg.repeatOrderMinCount) || 1)),
+    birthdayBonusPoints: Math.max(0, Math.round(Number(cfg.birthdayBonusPoints) || 0)),
+    seasonalMessageAr: (cfg.seasonalMessageAr || '').trim(),
+    expiryEnabled: Boolean(cfg.expiryEnabled),
+    pointsExpiryDays: Math.max(0, Math.round(Number(cfg.pointsExpiryDays) || 0)),
+    rewards: Array.isArray(cfg.rewards) ? cfg.rewards : [],
+  });
+}
+
+export function parseCategoryMetaSetting(rows: SheetSettingRow[]): CategoryMetaMap | null {
+  const parsed = parseJsonRowObject(rows, 'categoryMeta');
+  if (parsed === undefined) return null;
+  if (parsed === null) return {};
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+  const obj = parsed as Record<string, unknown>;
+  const out: CategoryMetaMap = {};
+  for (const [catId, rawEntry] of Object.entries(obj)) {
+    const cleanCatId = catId.trim();
+    if (!cleanCatId || !rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entry = rawEntry as Record<string, unknown>;
+    const rawCatImg = typeof entry.image === 'string' ? entry.image.trim() : '';
+    const cleanSubs: Record<string, {nameAr?: string; nameEn?: string; image?: string; active?: boolean}> = {};
+    if (entry.subcategories && typeof entry.subcategories === 'object' && !Array.isArray(entry.subcategories)) {
+      for (const [subId, rawSub] of Object.entries(entry.subcategories as Record<string, unknown>)) {
+        const cleanSubId = subId.trim();
+        if (!cleanSubId || !rawSub || typeof rawSub !== 'object' || Array.isArray(rawSub)) continue;
+        const sub = rawSub as Record<string, unknown>;
+        const rawSubImg = typeof sub.image === 'string' ? sub.image.trim() : '';
+        cleanSubs[cleanSubId] = {
+          ...(typeof sub.nameAr === 'string' ? {nameAr: sub.nameAr.trim()} : {}),
+          ...(typeof sub.nameEn === 'string' ? {nameEn: sub.nameEn.trim()} : {}),
+          ...(rawSubImg && isRemoteSafeImageUrl(rawSubImg) ? {image: rawSubImg} : {}),
+          ...(sub.active !== undefined ? {active: parseBoolFlag(sub.active, true)} : {}),
+        };
+      }
+    }
+    out[cleanCatId] = {
+      ...(rawCatImg && isRemoteSafeImageUrl(rawCatImg) ? {image: rawCatImg} : {}),
+      ...(typeof entry.descriptionAr === 'string' ? {descriptionAr: entry.descriptionAr.trim()} : {}),
+      ...(typeof entry.descriptionEn === 'string' ? {descriptionEn: entry.descriptionEn.trim()} : {}),
+      ...(Object.keys(cleanSubs).length > 0 ? {subcategories: cleanSubs} : {}),
+    };
+  }
+  return out;
+}
+
+export function serializeCategoryMetaForRemote(map: CategoryMetaMap): string {
+  const clean: CategoryMetaMap = {};
+  for (const [catId, entry] of Object.entries(map)) {
+    const cleanCatId = catId.trim();
+    if (!cleanCatId || !entry) continue;
+    const cleanSubs: Record<string, {nameAr?: string; nameEn?: string; image?: string; active?: boolean}> = {};
+    if (entry.subcategories) {
+      for (const [subId, sub] of Object.entries(entry.subcategories)) {
+        const cleanSubId = subId.trim();
+        if (!cleanSubId || !sub) continue;
+        const safeSubImg = sub.image && isRemoteSafeImageUrl(sub.image.trim()) ? sub.image.trim() : undefined;
+        cleanSubs[cleanSubId] = {
+          ...(sub.nameAr !== undefined ? {nameAr: sub.nameAr.trim()} : {}),
+          ...(sub.nameEn !== undefined ? {nameEn: sub.nameEn.trim()} : {}),
+          ...(safeSubImg ? {image: safeSubImg} : {}),
+          ...(sub.active !== undefined ? {active: Boolean(sub.active)} : {}),
+        };
+      }
+    }
+    const safeCatImg = entry.image && isRemoteSafeImageUrl(entry.image.trim()) ? entry.image.trim() : undefined;
+    clean[cleanCatId] = {
+      ...(safeCatImg ? {image: safeCatImg} : {}),
+      ...(entry.descriptionAr !== undefined ? {descriptionAr: entry.descriptionAr.trim()} : {}),
+      ...(entry.descriptionEn !== undefined ? {descriptionEn: entry.descriptionEn.trim()} : {}),
+      ...(Object.keys(cleanSubs).length > 0 ? {subcategories: cleanSubs} : {}),
+    };
+  }
+  return JSON.stringify(clean);
 }
 
 // --- Public Storefront API ---

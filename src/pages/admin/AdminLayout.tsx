@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   ArrowRight,
   Award,
@@ -11,6 +11,7 @@ import {
   LayoutTemplate,
   LogOut,
   Menu,
+  MessageCircle,
   MessageSquareText,
   Package,
   Palette,
@@ -23,6 +24,7 @@ import {
 import {usePharmacy} from '../../context/PharmacyContext';
 import {AdminSection} from '../../types/pharmacy';
 import {LogoMark} from '../../components/Shared';
+import {fetchAdminChatInbox, showBrowserChatNotification} from '../../services/chatApi';
 
 const NAV_ITEMS: {id: AdminSection; labelAr: string; labelEn: string; icon: typeof LayoutDashboard}[] = [
   {id: 'overview', labelAr: 'نظرة عامة', labelEn: 'Overview', icon: LayoutDashboard},
@@ -35,8 +37,9 @@ const NAV_ITEMS: {id: AdminSection; labelAr: string; labelEn: string; icon: type
   {id: 'gallery', labelAr: 'معرض الصور', labelEn: 'Gallery', icon: Images},
   {id: 'inventory', labelAr: 'المخزون والصلاحية', labelEn: 'Inventory', icon: Boxes},
   {id: 'orders', labelAr: 'إدارة الطلبات', labelEn: 'Orders', icon: ClipboardList},
+  {id: 'chat', labelAr: 'محادثات الصيدلي', labelEn: 'Pharmacist Chat', icon: MessageCircle},
   {id: 'inquiries', labelAr: 'الاستفسارات والطلبات', labelEn: 'Inquiries', icon: MessageSquareText},
-  {id: 'loyalty', labelAr: 'برنامج الولاء', labelEn: 'Loyalty Rules', icon: Award},
+  {id: 'loyalty', labelAr: 'نقاط الهدايا', labelEn: 'Gift Points', icon: Award},
   {id: 'reports', labelAr: 'التقارير والتصدير', labelEn: 'Reports', icon: BarChart3},
   {id: 'settings', labelAr: 'الإعدادات والشعار', labelEn: 'Settings', icon: Settings},
 ];
@@ -54,9 +57,46 @@ export function AdminLayout({children}: {children: React.ReactNode}) {
     remoteSync,
     refreshAdminData,
     logoutAdmin,
+    adminAuth,
   } = usePharmacy();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const lastUnreadChatRef = useRef<number | null>(null);
   const isRtl = locale === 'ar';
+
+  useEffect(() => {
+    if (adminAuth.status !== 'authenticated') return;
+    let active = true;
+    const pollUnread = async () => {
+      try {
+        const inbox = await fetchAdminChatInbox({limit: 1});
+        if (!active) return;
+        setUnreadChatCount(inbox.totalUnreadAdmin);
+        if (
+          lastUnreadChatRef.current !== null &&
+          inbox.totalUnreadAdmin > lastUnreadChatRef.current
+        ) {
+          showBrowserChatNotification(
+            isRtl ? 'رسالة جديدة في محادثات الصيدلي' : 'New customer chat message',
+            isRtl
+              ? `يوجد ${inbox.totalUnreadAdmin} رسالة غير مقروءة.`
+              : `${inbox.totalUnreadAdmin} unread chat message(s).`,
+          );
+        }
+        lastUnreadChatRef.current = inbox.totalUnreadAdmin;
+      } catch {
+        // Silent background polling
+      }
+    };
+    void pollUnread();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void pollUnread();
+    }, 25000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [adminAuth.status, isRtl]);
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const newRequestsCount = requests.filter((r) => r.status === 'new').length;
@@ -116,6 +156,8 @@ export function AdminLayout({children}: {children: React.ReactNode}) {
           const count =
             item.id === 'orders'
               ? pendingOrdersCount
+              : item.id === 'chat'
+              ? unreadChatCount
               : item.id === 'inquiries'
               ? newInquiriesCount + newRequestsCount
               : 0;

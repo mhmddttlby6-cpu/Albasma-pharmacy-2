@@ -190,7 +190,7 @@ export function CategoryImage({
   }
 
   return (
-    <div className={`overflow-hidden bg-[#EDF5F9] ${className}`}>
+    <div className={`overflow-hidden bg-[#EDF5F9] ${className}`} style={style}>
       <img
         src={trimmed}
         alt={alt}

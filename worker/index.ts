@@ -4,16 +4,28 @@ import {
   clearFailedLogins,
   constantTimeSecretEquals,
   createSessionToken,
+  extractChatToken,
+  generateChatAccessToken,
+  generateConversationId,
   getAuthConfigStatus,
+  isChatCreateRateLimited,
+  isChatMessageRateLimited,
+  isChatReadRateLimited,
+  isChatRecoverRateLimited,
   isLoginRateLimited,
   isOrderBurstLimited,
   isOrderRateLimited,
   isUploadRateLimited,
+  recordChatCreateAttempt,
+  recordChatMessageAttempt,
+  recordChatReadAttempt,
+  recordChatRecoverAttempt,
   recordFailedLogin,
   recordOrderAttempt,
   recordOrderBurstAttempt,
   recordUploadAttempt,
   requireAdminSession,
+  sha256Hex,
   verifyCsrfRequest,
 } from './auth';
 import type {
@@ -24,10 +36,17 @@ import type {
 } from './types';
 import {
   asRecord,
+  parseChatRecoveryCode,
   requireSafeId,
   requireStrictBoolean,
   ValidationError,
   validateCategoryPayload,
+  validateChatAccessToken,
+  validateChatLookupPayload,
+  validateChatMessagePayload,
+  validateChatPagination,
+  validateChatStatus,
+  validateCreateChatConversationPayload,
   validateMediaEntityType,
   validateMediaUploadPayload,
   validateOfferPayload,
@@ -814,7 +833,302 @@ async function handleAdminApiRequest(
     return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
   }
 
+  // 12. Persistent Customer–Pharmacist Chat Admin Inbox (session + CSRF required)
+  if (pathname === '/api/admin/chat/conversations') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const statusParam = (url.searchParams.get('status') || '').trim().toLowerCase();
+    const status = statusParam === 'open' || statusParam === 'pending' || statusParam === 'closed' ? statusParam : '';
+    const search = (url.searchParams.get('search') || '').trim().slice(0, 120);
+    const rawLimit = Number(url.searchParams.get('limit') || '100');
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 100;
+    const rawOffset = Number(url.searchParams.get('offset') || '0');
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'adminListConversations',
+        payload: { status, search, limit, offset },
+      }),
+    );
+  }
+
+  const adminChatMessagesMatch = pathname.match(/^\/api\/admin\/chat\/conversations\/([^/]+)\/messages$/);
+  if (adminChatMessagesMatch) {
+    const conversationId = requireSafeId(safeDecodeSegment(adminChatMessagesMatch[1]), 'conversationId', 120);
+    if (method === 'GET') {
+      const { limit, before } = validateChatPagination(url);
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'chat',
+          op: 'adminGetMessages',
+          payload: { conversationId, limit, before },
+        }),
+      );
+    }
+    if (method === 'POST') {
+      const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384));
+      const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(env, {
+        section: 'chat',
+        op: 'adminSendReply',
+        payload: {
+          conversationId,
+          messageText: payload.messageText,
+          clientMessageId: payload.clientMessageId,
+        },
+      });
+      if (!upstream.ok) return mapAdminUpstreamResponse(upstream);
+      const status = upstream.data?.deduplicated ? 200 : 201;
+      return jsonResponse(upstream, status, 'no-store');
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  const adminChatReadMatch = pathname.match(/^\/api\/admin\/chat\/conversations\/([^/]+)\/read$/);
+  if (adminChatReadMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const conversationId = requireSafeId(safeDecodeSegment(adminChatReadMatch[1]), 'conversationId', 120);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'adminMarkRead',
+        payload: { conversationId },
+      }),
+    );
+  }
+
+  const adminChatStatusMatch = pathname.match(/^\/api\/admin\/chat\/conversations\/([^/]+)\/status$/);
+  if (adminChatStatusMatch) {
+    if (method !== 'PATCH' && method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const conversationId = requireSafeId(safeDecodeSegment(adminChatStatusMatch[1]), 'conversationId', 120);
+    const body = asRecord(await parseRequestJsonBody(request));
+    const status = validateChatStatus(body.status);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'adminSetStatus',
+        payload: { conversationId, status },
+      }),
+    );
+  }
+
   return errorResponse(404, 'NOT_FOUND', 'Admin API endpoint not found.');
+}
+
+async function handleCustomerChatRequest(
+  request: Request,
+  env: Env,
+  pathname: string,
+  url: URL,
+): Promise<Response> {
+  const method = request.method;
+  const isWrite = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+  if (isWrite) {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+    }
+  }
+
+  // POST /api/chat/conversations — create a new conversation + generate 256-bit random access token
+  if (pathname === '/api/chat/conversations') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (isChatCreateRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many new conversations. Please wait a few minutes.');
+    }
+    const body = validateCreateChatConversationPayload(await parseRequestJsonBody(request, 16384));
+    const conversationId = generateConversationId();
+    const accessToken = generateChatAccessToken();
+    const accessTokenHash = await sha256Hex(accessToken);
+
+    const upstream = await callAppsScriptPost<{
+      conversation: Record<string, unknown>;
+      initialMessage: Record<string, unknown> | null;
+    }>(env, {
+      section: 'chat',
+      op: 'createConversation',
+      payload: {
+        conversationId,
+        customerName: body.customerName,
+        customerPhone: body.customerPhone,
+        accessTokenHash,
+        initialMessage: body.initialMessage,
+        clientMessageId: body.clientMessageId,
+      },
+    });
+    if (!upstream.ok) {
+      return mapAdminUpstreamResponse(upstream);
+    }
+    recordChatCreateAttempt(request);
+    return jsonResponse(
+      {
+        ok: true,
+        section: 'chat',
+        data: {
+          conversation: upstream.data?.conversation,
+          initialMessage: upstream.data?.initialMessage ?? null,
+          accessToken,
+          recoveryCode: `${conversationId}.${accessToken}`,
+        },
+      },
+      201,
+      'no-store',
+    );
+  }
+
+  // POST /api/chat/conversations/lookup — retrieve customer conversations matching supplied token(s)
+  if (pathname === '/api/chat/conversations/lookup') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (isChatReadRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+    }
+    recordChatReadAttempt(request);
+    const items = validateChatLookupPayload(await parseRequestJsonBody(request, 32768));
+    if (items.length === 0) {
+      return jsonResponse({ ok: true, section: 'chat', count: 0, data: [] }, 200, 'no-store');
+    }
+    const hashedItems = await Promise.all(
+      items.map(async (entry) => ({
+        conversationId: entry.conversationId,
+        accessTokenHash: await sha256Hex(entry.accessToken),
+      })),
+    );
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'listCustomerConversations',
+        payload: { items: hashedItems },
+      }),
+    );
+  }
+
+  // POST /api/chat/conversations/recover — cross-device conversation recovery via secret recovery code
+  if (pathname === '/api/chat/conversations/recover') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (isChatRecoverRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many recovery attempts. Please wait a few minutes.');
+    }
+    recordChatRecoverAttempt(request);
+    const { conversationId, accessToken } = parseChatRecoveryCode(await parseRequestJsonBody(request, 4096));
+    const accessTokenHash = await sha256Hex(accessToken);
+    const upstream = await callAppsScriptPost<{ conversation: Record<string, unknown> }>(env, {
+      section: 'chat',
+      op: 'verifyCustomerConversation',
+      payload: { conversationId, accessTokenHash },
+    });
+    if (!upstream.ok) {
+      const code = upstream.error?.code;
+      if (code === 'NOT_FOUND' || code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
+        // Uniform error prevents probing which conversation IDs exist.
+        return errorResponse(403, 'INVALID_RECOVERY_CODE', 'Invalid conversation recovery code.');
+      }
+      return mapAdminUpstreamResponse(upstream);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        section: 'chat',
+        data: {
+          conversation: upstream.data?.conversation,
+          accessToken,
+          recoveryCode: `${conversationId}.${accessToken}`,
+        },
+      },
+      200,
+      'no-store',
+    );
+  }
+
+  // GET / POST /api/chat/conversations/:id/messages
+  const messagesMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/messages$/);
+  if (messagesMatch) {
+    const conversationId = requireSafeId(safeDecodeSegment(messagesMatch[1]), 'conversationId', 120);
+    const rawToken = extractChatToken(request);
+    if (!rawToken) {
+      return errorResponse(401, 'UNAUTHORIZED', 'Conversation access token is required.');
+    }
+    const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+    const accessTokenHash = await sha256Hex(accessToken);
+
+    if (method === 'GET') {
+      if (isChatReadRateLimited(request)) {
+        return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+      }
+      recordChatReadAttempt(request);
+      const { limit, before } = validateChatPagination(url);
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'chat',
+          op: 'getCustomerMessages',
+          payload: { conversationId, accessTokenHash, limit, before },
+        }),
+      );
+    }
+    if (method === 'POST') {
+      if (isChatMessageRateLimited(request)) {
+        return errorResponse(429, 'RATE_LIMITED', 'Too many messages sent. Please wait a moment.');
+      }
+      const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384));
+      const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(env, {
+        section: 'chat',
+        op: 'sendCustomerMessage',
+        payload: {
+          conversationId,
+          accessTokenHash,
+          messageText: payload.messageText,
+          clientMessageId: payload.clientMessageId,
+        },
+      });
+      if (!upstream.ok) {
+        return mapAdminUpstreamResponse(upstream);
+      }
+      if (!upstream.data?.deduplicated) {
+        recordChatMessageAttempt(request);
+      }
+      const status = upstream.data?.deduplicated ? 200 : 201;
+      return jsonResponse(upstream, status, 'no-store');
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  // POST /api/chat/conversations/:id/read
+  const readMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/read$/);
+  if (readMatch) {
+    if (method !== 'POST' && method !== 'PATCH') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    if (isChatReadRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+    }
+    const conversationId = requireSafeId(safeDecodeSegment(readMatch[1]), 'conversationId', 120);
+    const rawToken = extractChatToken(request);
+    if (!rawToken) {
+      return errorResponse(401, 'UNAUTHORIZED', 'Conversation access token is required.');
+    }
+    const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+    const accessTokenHash = await sha256Hex(accessToken);
+    recordChatReadAttempt(request);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'markCustomerRead',
+        payload: { conversationId, accessTokenHash },
+      }),
+    );
+  }
+
+  return errorResponse(404, 'NOT_FOUND', 'Chat API endpoint not found.');
 }
 
 async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
@@ -850,6 +1164,23 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
         return errorResponse(err.status, err.code, err.safeMessage);
       }
       console.error('[worker-admin]', 'INTERNAL_ERROR');
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unexpected error occurred.');
+    }
+  }
+
+  // 2b. Persistent Customer–Pharmacist Chat API routes (token-authenticated)
+  if (pathname === '/api/chat' || pathname.startsWith('/api/chat/')) {
+    try {
+      return await handleCustomerChatRequest(request, env, pathname, url);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        console.error('[worker-chat]', err.code);
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      console.error('[worker-chat]', 'INTERNAL_ERROR');
       return errorResponse(500, 'INTERNAL_ERROR', 'Unexpected error occurred.');
     }
   }

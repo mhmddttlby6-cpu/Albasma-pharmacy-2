@@ -33,6 +33,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
     setCartOpen,
     favorites,
     settings,
+    storefrontConfig,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
@@ -64,22 +65,36 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
       : `Hello, I have an inquiry for ${settings.nameEn}`,
   );
 
+  const pharmacyDisplayName = isRtl
+    ? storefrontConfig.pharmacyNameAr || settings.nameAr
+    : storefrontConfig.pharmacyNameEn || settings.nameEn;
+
   const navItems = [
-    {route: 'home' as const, labelAr: 'الرئيسية', labelEn: 'Home'},
-    {route: 'shop' as const, labelAr: 'الأقسام', labelEn: 'Catalog'},
-    {route: 'brands' as const, labelAr: 'العلامات', labelEn: 'Brands'},
-    {route: 'account' as const, labelAr: 'حسابي', labelEn: 'Account'},
-    {route: 'info' as const, labelAr: 'تواصل معنا', labelEn: 'Contact'},
+    {route: 'home' as const, labelAr: storefrontConfig.navHomeLabelAr || 'الرئيسية', labelEn: storefrontConfig.navHomeLabelEn || 'Home'},
+    {route: 'shop' as const, labelAr: storefrontConfig.navShopLabelAr || 'الأقسام', labelEn: storefrontConfig.navShopLabelEn || 'Catalog'},
+    {route: 'offers' as const, labelAr: storefrontConfig.navOffersLabelAr || 'العروض', labelEn: storefrontConfig.navOffersLabelEn || 'Offers'},
+    {route: 'brands' as const, labelAr: storefrontConfig.brandsHeadingAr || 'العلامات', labelEn: storefrontConfig.brandsHeadingEn || 'Brands'},
+    {route: 'account' as const, labelAr: storefrontConfig.navAccountLabelAr || 'حسابي', labelEn: storefrontConfig.navAccountLabelEn || 'Account'},
   ];
 
   return (
-    <div className="theme-transition min-h-screen flex flex-col bg-[#F6F9FB] text-[#1E3140] overflow-x-clip">
+    <div
+      className="theme-transition min-h-screen flex flex-col overflow-x-clip"
+      style={{
+        backgroundColor: 'var(--sf-bg, #F6F9FB)',
+        color: 'var(--sf-text, #1E3140)',
+        fontFamily: 'var(--sf-font, inherit)',
+      }}
+    >
       {/* Configurable Top Navigation & Promotional Strip — strictly above header on homepage */}
-      {customerRoute === 'home' && <TopPromoNavStrip />}
+      {customerRoute === 'home' && storefrontConfig.showTopStrip !== false && <TopPromoNavStrip />}
 
       {/* Compact Sticky Brand Header — Search & Categories sit immediately below on Home/Catalog */}
       <header className="theme-transition sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E2EBF0]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3 md:gap-8">
+        <div
+          className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3 md:gap-8"
+          style={{height: `${Math.max(52, Math.min(96, storefrontConfig.headerHeightPx || 60))}px`}}
+        >
           {/* Zone 1: Pharmacy Logo + Name */}
           <button
             type="button"
@@ -87,12 +102,13 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
             className="btn-press flex items-center gap-2 text-[#1E3140] whitespace-nowrap shrink-0 focus-visible:outline-none min-w-0"
           >
             <LogoMark
-              className="w-8 h-8 sm:w-9 sm:h-9 shrink-0"
+              className="shrink-0"
+              heightPx={Math.max(28, Math.min(52, Math.round((storefrontConfig.logoSizePx || 88) * 0.42)))}
               logoUrl={settings.logoUrl}
-              alt={isRtl ? settings.nameAr : settings.nameEn}
+              alt={pharmacyDisplayName}
             />
             <span className="text-[15px] sm:text-[18px] font-extrabold tracking-tight truncate max-w-[190px] sm:max-w-none">
-              {isRtl ? settings.nameAr : settings.nameEn}
+              {pharmacyDisplayName}
             </span>
           </button>
 
@@ -104,7 +120,8 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
             {navItems.map((item) => {
               const active =
                 customerRoute === item.route ||
-                (item.route === 'brands' && customerRoute === 'brand');
+                (item.route === 'brands' && customerRoute === 'brand') ||
+                (item.route === 'shop' && customerRoute === 'category');
               return (
                 <button
                   key={item.route}

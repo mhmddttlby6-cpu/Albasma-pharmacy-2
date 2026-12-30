@@ -3,6 +3,7 @@ import {
   DEFAULT_LOYALTY_CONFIG,
   DEFAULT_MEN_THEME,
   DEFAULT_SETTINGS,
+  DEFAULT_STOREFRONT_CONFIG,
   DEFAULT_WOMEN_THEME,
   SEED_HOME_SECTIONS,
 } from '../data/seedData';
@@ -10,6 +11,7 @@ import {
   Brand,
   CartItem,
   Category,
+  CategoryMetaMap,
   CustomerNotification,
   CustomerProfile,
   DataSourceConfig,
@@ -24,9 +26,11 @@ import {
   Product,
   ProductInquiry,
   PromoBanner,
+  PromoCarouselItem,
   Promotion,
   ShoppingMode,
   StockMovement,
+  StorefrontConfig,
   TopNavItemConfig,
 } from '../types/pharmacy';
 
@@ -40,6 +44,9 @@ export interface PersistedPharmacyState {
   gallery: GalleryItem[];
   homeSections: HomeSectionConfig[];
   topNavItems: TopNavItemConfig[];
+  promoCarouselItems: PromoCarouselItem[];
+  storefrontConfig: StorefrontConfig;
+  categoryMeta: CategoryMetaMap;
   orders: Order[];
   movements: StockMovement[];
   requests: MedicineRequest[];
@@ -73,6 +80,9 @@ const STORAGE_KEYS = {
   gallery: 'albasma_v2_gallery',
   homeSections: 'albasma_v2_home_sections',
   topNavItems: 'albasma_v2_top_nav',
+  promoCarouselItems: 'albasma_v2_promo_carousel',
+  storefrontConfig: 'albasma_v2_storefront_config',
+  categoryMeta: 'albasma_v2_category_meta',
   orders: 'albasma_v1_orders',
   movements: 'albasma_v1_movements',
   requests: 'albasma_v1_requests',
@@ -158,6 +168,19 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       ...DEFAULT_CUSTOMER_PROFILE,
       ...readJson<Partial<CustomerProfile>>(STORAGE_KEYS.customerProfile, {}),
     };
+    const savedStorefront = readJson<Partial<StorefrontConfig>>(STORAGE_KEYS.storefrontConfig, {});
+    const mergedStorefront: StorefrontConfig = {
+      ...DEFAULT_STOREFRONT_CONFIG,
+      ...savedStorefront,
+      sectionVisibility: {
+        ...DEFAULT_STOREFRONT_CONFIG.sectionVisibility,
+        ...(savedStorefront.sectionVisibility || {}),
+      },
+      sectionOrder:
+        Array.isArray(savedStorefront.sectionOrder) && savedStorefront.sectionOrder.length > 0
+          ? savedStorefront.sectionOrder
+          : DEFAULT_STOREFRONT_CONFIG.sectionOrder,
+    };
     return {
       products: readJson<Product[]>(STORAGE_KEYS.products, []),
       categories: readJson<Category[]>(STORAGE_KEYS.categories, []),
@@ -168,6 +191,9 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       gallery: readJson<GalleryItem[]>(STORAGE_KEYS.gallery, []),
       homeSections: readJson<HomeSectionConfig[]>(STORAGE_KEYS.homeSections, SEED_HOME_SECTIONS),
       topNavItems: readJson<TopNavItemConfig[]>(STORAGE_KEYS.topNavItems, []),
+      promoCarouselItems: readJson<PromoCarouselItem[]>(STORAGE_KEYS.promoCarouselItems, []),
+      storefrontConfig: mergedStorefront,
+      categoryMeta: readJson<CategoryMetaMap>(STORAGE_KEYS.categoryMeta, {}),
       orders: readJson<Order[]>(STORAGE_KEYS.orders, []),
       movements: readJson<StockMovement[]>(STORAGE_KEYS.movements, []),
       requests: readJson<MedicineRequest[]>(STORAGE_KEYS.requests, []),
@@ -199,6 +225,9 @@ class LocalStoragePharmacyRepository implements PharmacyRepository {
       gallery: [],
       homeSections: SEED_HOME_SECTIONS,
       topNavItems: [],
+      promoCarouselItems: [],
+      storefrontConfig: DEFAULT_STOREFRONT_CONFIG,
+      categoryMeta: {},
       orders: [],
       movements: [],
       requests: [],

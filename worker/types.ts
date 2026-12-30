@@ -61,7 +61,18 @@ export type AppsScriptPostOperation =
         sortOrder?: number;
       };
     }
-  | { section: 'media'; op: 'archive'; payload: { id: string } };
+  | { section: 'media'; op: 'archive'; payload: { id: string } }
+  | { section: 'chat'; op: 'createConversation'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'listCustomerConversations'; payload: { items: Array<{ conversationId: string; accessTokenHash: string }> } }
+  | { section: 'chat'; op: 'verifyCustomerConversation'; payload: { conversationId: string; accessTokenHash: string } }
+  | { section: 'chat'; op: 'sendCustomerMessage'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'getCustomerMessages'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'markCustomerRead'; payload: { conversationId: string; accessTokenHash: string } }
+  | { section: 'chat'; op: 'adminListConversations'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'adminGetMessages'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'adminSendReply'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'adminMarkRead'; payload: { conversationId: string } }
+  | { section: 'chat'; op: 'adminSetStatus'; payload: { conversationId: string; status: 'open' | 'pending' | 'closed' } };
 
 export interface AppsScriptErrorBody {
   ok: false;

@@ -13,6 +13,9 @@ import {HomePage} from './pages/customer/HomePage';
 const CatalogPage = lazy(() =>
   import('./pages/customer/CatalogPage').then((m) => ({default: m.CatalogPage})),
 );
+const CategoryPage = lazy(() =>
+  import('./pages/customer/CategoryPage').then((m) => ({default: m.CategoryPage})),
+);
 const PromoCollectionPage = lazy(() =>
   import('./pages/customer/PromoCollectionPage').then((m) => ({default: m.PromoCollectionPage})),
 );
@@ -36,6 +39,9 @@ const AccountPage = lazy(() =>
 );
 const RequestMedicinePage = lazy(() =>
   import('./pages/customer/RequestMedicinePage').then((m) => ({default: m.RequestMedicinePage})),
+);
+const ChatPage = lazy(() =>
+  import('./pages/customer/ChatPage').then((m) => ({default: m.ChatPage})),
 );
 const InfoPage = lazy(() =>
   import('./pages/customer/InfoPage').then((m) => ({default: m.InfoPage})),
@@ -80,6 +86,9 @@ const AdminOrders = lazy(() =>
 );
 const AdminInquiries = lazy(() =>
   import('./pages/admin/AdminInquiries').then((m) => ({default: m.AdminInquiries})),
+);
+const AdminChat = lazy(() =>
+  import('./pages/admin/AdminChat').then((m) => ({default: m.AdminChat})),
 );
 const AdminLoyalty = lazy(() =>
   import('./pages/admin/AdminLoyalty').then((m) => ({default: m.AdminLoyalty})),
@@ -136,6 +145,7 @@ function AppShell() {
                 {adminSection === 'gallery' && <AdminGallery />}
                 {adminSection === 'inventory' && <AdminInventory />}
                 {adminSection === 'orders' && <AdminOrders />}
+                {adminSection === 'chat' && <AdminChat />}
                 {adminSection === 'inquiries' && <AdminInquiries />}
                 {adminSection === 'loyalty' && <AdminLoyalty />}
                 {adminSection === 'reports' && <AdminReports />}
@@ -155,6 +165,7 @@ function AppShell() {
         <Suspense fallback={<RouteLoadingFallback />}>
           {customerRoute === 'home' && <HomePage />}
           {customerRoute === 'shop' && <CatalogPage />}
+          {customerRoute === 'category' && <CategoryPage />}
           {(customerRoute === 'offers' ||
             customerRoute === 'discounts' ||
             customerRoute === 'bundles' ||
@@ -168,6 +179,7 @@ function AppShell() {
           {customerRoute === 'checkout' && <CheckoutPage />}
           {customerRoute === 'account' && <AccountPage />}
           {customerRoute === 'request' && <RequestMedicinePage />}
+          {customerRoute === 'chat' && <ChatPage />}
           {customerRoute === 'info' && <InfoPage />}
         </Suspense>
       </CustomerLayout>

@@ -64,12 +64,12 @@ export function AccountPage() {
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
       <div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140]">
-          {isRtl ? 'حساب العميل ونقاط الولاء' : 'Customer Account & Loyalty'}
+          {isRtl ? 'حساب العميل ونقاط الهدايا' : 'Customer Account & Gift Points'}
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'ملف العميل وتفضيلات التسوق وسجل نقاط الولاء المحفوظ على هذا الجهاز.'
-            : 'Customer profile, shopping preferences, and loyalty balance saved on this device.'}
+            ? 'ملف العميل وتفضيلات التسوق وسجل نقاط الهدايا المحفوظ على هذا الجهاز.'
+            : 'Customer profile, shopping preferences, and Gift Points balance saved on this device.'}
         </p>
       </div>
 
@@ -78,8 +78,8 @@ export function AccountPage() {
         <ShieldAlert className="w-4 h-4 text-[#1D6F8A] shrink-0 mt-0.5" />
         <span>
           {isRtl
-            ? 'يتم حفظ بيانات الملف وسجل الولاء محلياً في متصفحك. لا يتم حفظ أي كلمات مرور أو بيانات صحية حساسة.'
-            : 'Profile and loyalty history are stored locally in your browser. No passwords or sensitive health records are stored.'}
+            ? 'يتم حفظ بيانات الملف وسجل نقاط الهدايا محلياً في متصفحك. لا يتم حفظ أي كلمات مرور أو بيانات صحية حساسة.'
+            : 'Profile and Gift Points history are stored locally in your browser. No passwords or sensitive health records are stored.'}
         </span>
       </div>
 
@@ -260,7 +260,7 @@ export function AccountPage() {
           </div>
         </div>
 
-        {/* Loyalty Points Dashboard */}
+        {/* Gift Points Dashboard */}
         <div className="lg:col-span-7 space-y-5">
           <div className="bg-gradient-to-l from-[#E6F4EF] via-white to-[#EDF5F9] rounded-2xl border border-[#CBE5DB] p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -273,7 +273,7 @@ export function AccountPage() {
                     {isRtl ? `المستوى: ${tierMeta.labelAr}` : `Tier: ${tierMeta.labelEn}`}
                   </span>
                   <h2 className="text-xl font-extrabold text-[#1E3140] mt-1">
-                    {isRtl ? 'برنامج الولاء والمكافآت' : 'Loyalty & Rewards'}
+                    {isRtl ? 'برنامج نقاط الهدايا والمكافآت' : 'Gift Points & Rewards'}
                   </h2>
                 </div>
               </div>
@@ -324,16 +324,72 @@ export function AccountPage() {
                 />
               </div>
             </div>
+            {loyaltyConfig.expiryEnabled && (loyaltyConfig.pointsExpiryDays || 0) > 0 && (
+              <p className="text-xs text-[#536878] bg-white/80 rounded-xl px-3.5 py-2 border border-[#DCE7EE]">
+                {isRtl
+                  ? `صلاحية نقاط الهدايا: ${loyaltyConfig.pointsExpiryDays} يوماً من تاريخ الاكتساب.`
+                  : `Gift Points expire ${loyaltyConfig.pointsExpiryDays} days after earning.`}
+              </p>
+            )}
           </div>
 
-          {/* Loyalty History */}
+          {/* Available Gift Rewards */}
+          {Array.isArray(loyaltyConfig.rewards) &&
+            loyaltyConfig.rewards.some((r) => r.active) && (
+              <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5 space-y-3">
+                <h3 className="text-base font-bold text-[#1E3140]">
+                  {isRtl ? 'المكافآت المتاحة للاستبدال' : 'Available Rewards'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {loyaltyConfig.rewards
+                    .filter((r) => r.active)
+                    .map((reward) => {
+                      const unlocked = loyaltySnapshot.balance >= reward.pointsCost;
+                      return (
+                        <div
+                          key={reward.id}
+                          className={`rounded-xl border p-3.5 space-y-1 ${
+                            unlocked
+                              ? 'bg-[#E6F4EF]/60 border-[#CBE5DB]'
+                              : 'bg-[#F7FAFC] border-[#DCE7EE]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-sm font-bold text-[#1E3140]">
+                              {isRtl ? reward.titleAr : reward.titleEn || reward.titleAr}
+                            </p>
+                            <span
+                              className={`text-xs font-extrabold px-2 py-0.5 rounded-md tabular-nums shrink-0 ${
+                                unlocked
+                                  ? 'bg-[#267E66] text-white'
+                                  : 'bg-[#E5F1F6] text-[#1D6F8A]'
+                              }`}
+                            >
+                              {reward.pointsCost} {isRtl ? 'نقطة' : 'pts'}
+                            </span>
+                          </div>
+                          {(reward.descriptionAr || reward.descriptionEn) && (
+                            <p className="text-xs text-[#6C808F]">
+                              {isRtl
+                                ? reward.descriptionAr || reward.descriptionEn
+                                : reward.descriptionEn || reward.descriptionAr}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+          {/* Gift Points History */}
           <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5">
             <h3 className="text-base font-bold text-[#1E3140] mb-3">
-              {isRtl ? 'سجل حركات النقاط (محلي)' : 'Local Loyalty History'}
+              {isRtl ? 'سجل حركات نقاط الهدايا (محلي)' : 'Local Gift Points History'}
             </h3>
             {loyaltyTransactions.length === 0 ? (
               <p className="text-sm text-[#6C808F] py-3">
-                {isRtl ? 'لا توجد حركات نقاط مسجلة بعد.' : 'No loyalty transactions yet.'}
+                {isRtl ? 'لا توجد حركات نقاط هدايا مسجلة بعد.' : 'No Gift Points transactions yet.'}
               </p>
             ) : (
               <div className="divide-y divide-[#EDF3F7] text-sm">

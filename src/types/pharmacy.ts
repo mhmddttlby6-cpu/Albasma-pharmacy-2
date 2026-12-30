@@ -31,6 +31,7 @@ export interface Subcategory {
   nameAr: string;
   nameEn: string;
   iconName?: string;
+  image?: string;
   active?: boolean;
 }
 
@@ -283,6 +284,169 @@ export interface TopNavItemConfig {
   order: number;
 }
 
+export type PromoCarouselItemType =
+  | 'offer'
+  | 'discount'
+  | 'bundle'
+  | 'event'
+  | 'seasonal'
+  | 'custom';
+
+export type PromoCarouselTargetType =
+  | 'offers'
+  | 'discounts'
+  | 'bundles'
+  | 'events'
+  | 'brands'
+  | 'brand'
+  | 'category'
+  | 'product'
+  | 'shop'
+  | 'request'
+  | 'info'
+  | 'url';
+
+export type PromoTextPosition = 'bottom' | 'center' | 'top';
+export type PromoAspectRatio = '16/9' | '16/7' | '21/9' | '4/3' | '3/2' | '1/1';
+
+export interface PromoCarouselItem {
+  id: string;
+  type: PromoCarouselItemType;
+  titleAr: string;
+  titleEn: string;
+  subtitleAr?: string;
+  subtitleEn?: string;
+  ctaLabelAr?: string;
+  ctaLabelEn?: string;
+  imageUrl: string;
+  targetType: PromoCarouselTargetType;
+  targetValue?: string;
+  textPosition: PromoTextPosition;
+  overlayColor: string;
+  overlayOpacity: number; // 0..100
+  textColor: string;
+  titleSizePx: number;
+  subtitleSizePx: number;
+  cardWidthPx: number;
+  cardHeightPx: number;
+  aspectRatio: PromoAspectRatio;
+  borderRadiusPx: number;
+  visible: boolean;
+  order: number;
+}
+
+export type StorefrontSectionKey =
+  | 'promo_carousel'
+  | 'quick_contact'
+  | 'categories'
+  | 'featured_products'
+  | 'discounted_products'
+  | 'new_arrivals'
+  | 'brands'
+  | 'trust_strip';
+
+export type StorefrontFontFamily = 'Tajawal' | 'Cairo' | 'IBM Plex Sans Arabic' | 'system';
+export type StorefrontShadowLevel = 'none' | 'sm' | 'md';
+
+export interface StorefrontConfig {
+  // Layout & Sections
+  sectionOrder: StorefrontSectionKey[];
+  sectionVisibility: Record<StorefrontSectionKey, boolean>;
+  featuredLayout: 'carousel' | 'grid';
+  featuredMobileCols: 2 | 3;
+  featuredDesktopCols: 4 | 5 | 6;
+  carouselAutoplay: boolean;
+  carouselIntervalMs: number;
+  sectionPaddingYPx: number;
+  sectionGapPx: number;
+  // Sizes
+  logoSizePx: number;
+  headerHeightPx: number;
+  categoryIconSizePx: number;
+  categoryCardWidthPx: number;
+  productCardWidthPx: number;
+  productImageHeightPx: number;
+  promoHeightPx: number;
+  buttonHeightPx: number;
+  // Colors & Design
+  primaryColor: string;
+  primaryHoverColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedTextColor: string;
+  buttonBgColor: string;
+  buttonTextColor: string;
+  borderColor: string;
+  borderRadiusPx: number;
+  shadowLevel: StorefrontShadowLevel;
+  fontFamily: StorefrontFontFamily;
+  headingSizePx: number;
+  bodySizePx: number;
+  // Independent AR & EN Text & Content
+  pharmacyNameAr: string;
+  pharmacyNameEn: string;
+  searchPlaceholderAr: string;
+  searchPlaceholderEn: string;
+  featuredHeadingAr: string;
+  featuredHeadingEn: string;
+  viewAllProductsLabelAr: string;
+  viewAllProductsLabelEn: string;
+  categoriesHeadingAr: string;
+  categoriesHeadingEn: string;
+  discountedHeadingAr: string;
+  discountedHeadingEn: string;
+  newArrivalsHeadingAr: string;
+  newArrivalsHeadingEn: string;
+  brandsHeadingAr: string;
+  brandsHeadingEn: string;
+  contactPharmacyLabelAr: string;
+  contactPharmacyLabelEn: string;
+  chatPharmacistLabelAr: string;
+  chatPharmacistLabelEn: string;
+  navHomeLabelAr: string;
+  navHomeLabelEn: string;
+  navShopLabelAr: string;
+  navShopLabelEn: string;
+  navOffersLabelAr: string;
+  navOffersLabelEn: string;
+  navCartLabelAr: string;
+  navCartLabelEn: string;
+  navAccountLabelAr: string;
+  navAccountLabelEn: string;
+  // Visibility & Navigation
+  showTopStrip: boolean;
+  featuredProductIds: string[];
+}
+
+export interface SubcategoryMetaEntry {
+  nameAr?: string;
+  nameEn?: string;
+  image?: string;
+  active?: boolean;
+}
+
+export interface CategoryMetaEntry {
+  image?: string;
+  descriptionAr?: string;
+  descriptionEn?: string;
+  subcategories?: Record<string, SubcategoryMetaEntry>;
+}
+
+export type CategoryMetaMap = Record<string, CategoryMetaEntry>;
+
+export interface GiftRewardItem {
+  id: string;
+  titleAr: string;
+  titleEn: string;
+  descriptionAr?: string;
+  descriptionEn?: string;
+  pointsCost: number;
+  active: boolean;
+}
+
 export type LoyaltyTierId = 'bronze' | 'silver' | 'gold';
 
 export interface LoyaltyConfig {
@@ -298,12 +462,15 @@ export interface LoyaltyConfig {
   repeatOrderMinCount: number;
   birthdayBonusPoints: number;
   seasonalMessageAr: string;
+  expiryEnabled?: boolean;
+  pointsExpiryDays?: number;
+  rewards?: GiftRewardItem[];
 }
 
 export interface LoyaltyTransaction {
   id: string;
   date: string;
-  type: 'earn' | 'redeem' | 'bonus';
+  type: 'earn' | 'redeem' | 'bonus' | 'adjust' | 'expire';
   points: number;
   descriptionAr: string;
   orderNumber?: string;
@@ -439,6 +606,7 @@ export interface DataSourceConfig {
 export type CustomerRoute =
   | 'home'
   | 'shop'
+  | 'category'
   | 'offers'
   | 'discounts'
   | 'bundles'
@@ -451,6 +619,7 @@ export type CustomerRoute =
   | 'checkout'
   | 'account'
   | 'request'
+  | 'chat'
   | 'info';
 
 export type AdminSection =
@@ -465,6 +634,55 @@ export type AdminSection =
   | 'inventory'
   | 'orders'
   | 'inquiries'
+  | 'chat'
   | 'loyalty'
   | 'reports'
   | 'settings';
+
+export type ChatConversationStatus = 'open' | 'pending' | 'closed';
+export type ChatSenderType = 'customer' | 'pharmacist';
+
+export interface ChatConversation {
+  conversationId: string;
+  customerName: string;
+  customerPhone: string;
+  status: ChatConversationStatus;
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt: string;
+  lastMessagePreview: string;
+  unreadForAdmin: number;
+  unreadForCustomer: number;
+}
+
+export interface ChatMessage {
+  messageId: string;
+  conversationId: string;
+  senderType: ChatSenderType;
+  messageText: string;
+  createdAt: string;
+  readAt: string;
+  messageStatus: string;
+}
+
+export interface ChatSessionPointer {
+  conversationId: string;
+  accessToken: string;
+  customerName?: string;
+  savedAt: string;
+}
+
+export interface ChatMessagesPage {
+  conversation: ChatConversation;
+  messages: ChatMessage[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
+export interface AdminChatInbox {
+  conversations: ChatConversation[];
+  totalCount: number;
+  totalUnreadAdmin: number;
+  statusCounts: Record<ChatConversationStatus, number>;
+}
+
