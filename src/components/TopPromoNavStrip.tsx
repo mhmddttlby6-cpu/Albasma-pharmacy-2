@@ -59,7 +59,7 @@ export function TopPromoNavStrip() {
     canStart: false,
     canEnd: false,
   });
-  const {guidanceClass} = useSwipeGuidance(stripRef, isRtl);
+  const {guidanceClass} = useSwipeGuidance(stripRef, isRtl, true, topNavItems.length);
 
   const enabledItems = useMemo(
     () =>

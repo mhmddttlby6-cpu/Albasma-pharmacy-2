@@ -15,7 +15,7 @@ export function AdminOverview() {
 
   const metrics = useMemo(() => {
     const activeOrders = orders.filter((o) => o.status !== 'cancelled');
-    const demoSales = activeOrders.reduce((sum, o) => sum + o.total, 0);
+    const totalSales = activeOrders.reduce((sum, o) => sum + o.total, 0);
     const lowStock = products.filter((p) => getStockState(p) === 'low' || getStockState(p) === 'out');
     const expiring = products.filter((p) => {
       const s = getExpiryState(p.expirationDate, 90);
@@ -24,7 +24,7 @@ export function AdminOverview() {
     return {
       totalProducts: products.length,
       totalOrders: orders.length,
-      demoSales,
+      totalSales,
       lowStockCount: lowStock.length,
       expiringCount: expiring.length,
       lowStock,
@@ -69,14 +69,14 @@ export function AdminOverview() {
     {
       label: isRtl ? 'إجمالي الطلبات' : 'Total Orders',
       value: metrics.totalOrders.toString(),
-      sub: isRtl ? 'طلبات تجريبية محلية' : 'Local demo orders',
+      sub: isRtl ? 'الطلبات المحفوظة في المتصفح' : 'Saved browser orders',
       icon: ClipboardList,
       tone: 'bg-[#E6F4EF] text-[#267E66]',
       onClick: () => navigateAdmin('orders'),
     },
     {
-      label: isRtl ? 'ملخص المبيعات (تجريبي)' : 'Demo Sales Summary',
-      value: formatCurrency(metrics.demoSales, locale, settings.currencyAr, settings.currencyEn),
+      label: isRtl ? 'ملخص المبيعات' : 'Sales Summary',
+      value: formatCurrency(metrics.totalSales, locale, settings.currencyAr, settings.currencyEn),
       sub: isRtl ? 'باستثناء الطلبات الملغاة' : 'Excluding cancelled',
       icon: TrendingUp,
       tone: 'bg-[#E6F4EF] text-[#1E6652]',
@@ -108,8 +108,8 @@ export function AdminOverview() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'مؤشرات فورية محسوبة من البيانات التجريبية المحفوظة محلياً.'
-            : 'Live summary computed from local demo data.'}
+            ? 'مؤشرات محسوبة من بيانات الكتالوج والطلبات المتاحة حالياً.'
+            : 'Live summary computed from current catalog and local order records.'}
         </p>
       </div>
 
@@ -145,7 +145,7 @@ export function AdminOverview() {
             {isRtl ? 'توزيع الطلبات حسب الحالة' : 'Orders by Status'}
           </h2>
           <p className="text-xs text-[#6C808F] mb-5">
-            {isRtl ? 'عدد الطلبات التجريبية في كل مرحلة' : 'Demo order count per stage'}
+            {isRtl ? 'عدد الطلبات في كل مرحلة' : 'Order count per stage'}
           </p>
           <div className="h-52 flex items-end justify-between gap-3 pt-4 px-2 border-b border-[#EDF3F7]">
             {statusBars.data.map((bar) => {
@@ -177,7 +177,7 @@ export function AdminOverview() {
             {isRtl ? 'الكمية المتوفرة حسب القسم' : 'Stock Units by Category'}
           </h2>
           <p className="text-xs text-[#6C808F] mb-5">
-            {isRtl ? 'إجمالي الوحدات الحالية في المخزون التجريبي' : 'Current demo units on hand'}
+            {isRtl ? 'إجمالي الوحدات الحالية في المخزون' : 'Current units on hand'}
           </p>
           <div className="space-y-3">
             {categoryBars.data.map((row) => {

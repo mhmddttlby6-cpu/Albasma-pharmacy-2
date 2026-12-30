@@ -37,8 +37,8 @@ export function AdminLoyalty() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'تحكم في قواعد كسب واستبدال النقاط، مستويات العملاء، والرسائل الموسمية (تُحسب محلياً من الطلبات التجريبية).'
-            : 'Configure earning/redemption rates, tier thresholds, and seasonal rewards (computed locally from demo orders).'}
+            ? 'تحكم في قواعد كسب واستبدال النقاط، مستويات العملاء، والرسائل الموسمية (تُحسب محلياً في هذا المتصفح).'
+            : 'Configure earning/redemption rates, tier thresholds, and seasonal rewards (computed locally in this browser).'}
         </p>
       </div>
 
@@ -47,7 +47,7 @@ export function AdminLoyalty() {
         <div className="bg-white rounded-2xl border border-[#DCE7EE] p-4">
           <div className="flex items-center gap-2 text-xs text-[#6C808F] mb-1">
             <Award className="w-4 h-4 text-[#1D6F8A]" />
-            <span>رصيد العميل التجريبي الحالي</span>
+            <span>رصيد العميل الحالي (محلياً)</span>
           </div>
           <p className="text-2xl font-bold text-[#1E3140] tabular-nums">{loyaltySnapshot.balance} نقطة</p>
           <span className={`inline-block mt-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md ${tierMeta.bgClass} ${tierMeta.colorClass}`}>

@@ -41,6 +41,8 @@ export const ALLOWED_ADMIN_SETTING_KEYS = new Set<string>([
   'womenPromoTitleAr',
   'womenPromoSubtitleAr',
   'galleryItems',
+  'topNavItems',
+  'brands',
   // Public business WhatsApp number managed centrally from Admin Settings
   'whatsapp',
   // Admin-only pharmacy contact keys (intentionally EXCLUDED from public doGet settings)
@@ -58,6 +60,45 @@ const ALLOWED_GALLERY_CATEGORIES = new Set<string>([
   'other',
 ]);
 const MAX_GALLERY_ITEMS = 60;
+const MAX_TOP_NAV_ITEMS = 24;
+const MAX_BRANDS = 100;
+
+const ALLOWED_TOP_NAV_TARGETS = new Set<string>([
+  'offers',
+  'discounts',
+  'bundles',
+  'events',
+  'seasonal',
+  'brands',
+  'shop',
+  'request',
+  'info',
+]);
+
+const ALLOWED_TOP_NAV_ICONS = new Set<string>([
+  'tag',
+  'percent',
+  'package',
+  'calendar',
+  'sparkles',
+  'award',
+  'grid',
+  'pill',
+  'info',
+  'heart',
+  'user',
+  'megaphone',
+  'star',
+  'gift',
+]);
+
+const ALLOWED_TOP_NAV_TONES = new Set<string>([
+  'blue',
+  'mint',
+  'teal',
+  'slate',
+  'amber',
+]);
 
 export class ValidationError extends Error {
   readonly field: string;
@@ -346,6 +387,14 @@ export function validateSettingEntry(key: string, value: unknown): { key: string
     return { key: safeKey, value: validateGalleryItemsSetting(value) };
   }
 
+  if (safeKey === 'topNavItems') {
+    return { key: safeKey, value: validateTopNavItemsSetting(value) };
+  }
+
+  if (safeKey === 'brands') {
+    return { key: safeKey, value: validateBrandsSetting(value) };
+  }
+
   if (safeKey === 'whatsapp') {
     return { key: safeKey, value: validateWhatsAppSetting(value) };
   }
@@ -487,6 +536,152 @@ function validateGalleryItemsSetting(value: unknown): string {
   const serialized = JSON.stringify(sanitized);
   if (serialized.length > MAX_SETTING_VALUE_LEN) {
     throw new ValidationError('galleryItems', 'Serialized gallery data exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+function validateTopNavItemsSetting(value: unknown): string {
+  let rawItems: unknown = value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '[]';
+    if (trimmed.length > MAX_SETTING_VALUE_LEN) {
+      throw new ValidationError('topNavItems', 'Top navigation setting exceeds maximum length (45 KB).');
+    }
+    try {
+      rawItems = JSON.parse(trimmed);
+    } catch {
+      throw new ValidationError('topNavItems', 'Top navigation setting must be valid JSON.');
+    }
+  }
+  if (!Array.isArray(rawItems)) {
+    throw new ValidationError('topNavItems', 'Top navigation setting must be a JSON array.');
+  }
+  if (rawItems.length > MAX_TOP_NAV_ITEMS) {
+    throw new ValidationError('topNavItems', `Top navigation cannot exceed ${MAX_TOP_NAV_ITEMS} items.`);
+  }
+
+  const seenIds = new Set<string>();
+  const sanitized = rawItems.map((entry, idx) => {
+    const obj = asRecord(entry, `topNavItems[${idx}]`);
+    const id = requireSafeId(obj.id, `topNavItems[${idx}].id`, 120);
+    if (seenIds.has(id)) {
+      throw new ValidationError(`topNavItems[${idx}].id`, `Duplicate top navigation item id "${id}".`);
+    }
+    seenIds.add(id);
+
+    const labelAr = optionalText(obj.labelAr, `topNavItems[${idx}].labelAr`, 80) ?? '';
+    const labelEn = optionalText(obj.labelEn, `topNavItems[${idx}].labelEn`, 80) ?? '';
+    if (!labelAr && !labelEn) {
+      throw new ValidationError(`topNavItems[${idx}].labelAr`, 'At least one label (labelAr or labelEn) is required.');
+    }
+
+    const rawTarget = typeof obj.target === 'string' ? obj.target.trim().toLowerCase() : '';
+    if (!ALLOWED_TOP_NAV_TARGETS.has(rawTarget)) {
+      throw new ValidationError(`topNavItems[${idx}].target`, `Invalid target route "${rawTarget}".`);
+    }
+
+    const rawIcon = typeof obj.iconName === 'string' ? obj.iconName.trim().toLowerCase() : '';
+    if (!ALLOWED_TOP_NAV_ICONS.has(rawIcon)) {
+      throw new ValidationError(`topNavItems[${idx}].iconName`, `Invalid icon name "${rawIcon}".`);
+    }
+
+    const rawTone = typeof obj.tone === 'string' ? obj.tone.trim().toLowerCase() : '';
+    if (!ALLOWED_TOP_NAV_TONES.has(rawTone)) {
+      throw new ValidationError(`topNavItems[${idx}].tone`, `Invalid tone "${rawTone}".`);
+    }
+
+    const visible = obj.visible === undefined ? true : requireStrictBoolean(obj.visible, `topNavItems[${idx}].visible`);
+    const order =
+      obj.order !== undefined && obj.order !== null
+        ? requireNonNegativeInteger(obj.order, `topNavItems[${idx}].order`)
+        : idx + 1;
+
+    return {
+      id,
+      labelAr: labelAr || labelEn,
+      labelEn: labelEn || labelAr,
+      target: rawTarget,
+      iconName: rawIcon,
+      tone: rawTone,
+      visible,
+      order,
+    };
+  });
+
+  const serialized = JSON.stringify(sanitized);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('topNavItems', 'Serialized top navigation data exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+function validateBrandsSetting(value: unknown): string {
+  let rawItems: unknown = value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '[]';
+    if (trimmed.length > MAX_SETTING_VALUE_LEN) {
+      throw new ValidationError('brands', 'Brands setting exceeds maximum length (45 KB).');
+    }
+    try {
+      rawItems = JSON.parse(trimmed);
+    } catch {
+      throw new ValidationError('brands', 'Brands setting must be valid JSON.');
+    }
+  }
+  if (!Array.isArray(rawItems)) {
+    throw new ValidationError('brands', 'Brands setting must be a JSON array.');
+  }
+  if (rawItems.length > MAX_BRANDS) {
+    throw new ValidationError('brands', `Brands cannot exceed ${MAX_BRANDS} items.`);
+  }
+
+  const seenIds = new Set<string>();
+  const sanitized = rawItems.map((entry, idx) => {
+    const obj = asRecord(entry, `brands[${idx}]`);
+    const id = requireSafeId(obj.id, `brands[${idx}].id`, 120);
+    if (seenIds.has(id)) {
+      throw new ValidationError(`brands[${idx}].id`, `Duplicate brand id "${id}".`);
+    }
+    seenIds.add(id);
+
+    const name = optionalText(obj.name, `brands[${idx}].name`, 120) ?? '';
+    const nameAr = optionalText(obj.nameAr, `brands[${idx}].nameAr`, 120) ?? '';
+    if (!name && !nameAr) {
+      throw new ValidationError(`brands[${idx}].name`, 'At least one brand name (name or nameAr) is required.');
+    }
+
+    const descriptionAr = optionalText(obj.descriptionAr, `brands[${idx}].descriptionAr`, 500) ?? '';
+    const descriptionEn = optionalText(obj.descriptionEn, `brands[${idx}].descriptionEn`, 500) ?? '';
+
+    const rawLogo = obj.logo;
+    if (typeof rawLogo === 'string' && rawLogo.trim().toLowerCase().startsWith('data:')) {
+      throw new ValidationError(
+        `brands[${idx}].logo`,
+        'Base64 data URLs are not allowed for synchronized brand images. Upload to Google Drive or provide an HTTPS URL.',
+      );
+    }
+    const logo = sanitizeImageUrl(rawLogo, `brands[${idx}].logo`);
+
+    const featured = obj.featured === undefined ? false : requireStrictBoolean(obj.featured, `brands[${idx}].featured`);
+    const active = obj.active === undefined ? true : requireStrictBoolean(obj.active, `brands[${idx}].active`);
+
+    return {
+      id,
+      name: name || nameAr,
+      nameAr: nameAr || name,
+      logo,
+      descriptionAr,
+      descriptionEn,
+      featured,
+      active,
+    };
+  });
+
+  const serialized = JSON.stringify(sanitized);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('brands', 'Serialized brands data exceeds maximum length (45 KB).');
   }
   return serialized;
 }

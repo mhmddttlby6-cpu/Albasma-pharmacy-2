@@ -14,7 +14,7 @@ export function AdminSettings() {
     adminAuth,
     uploadMediaAsset,
     updateSettings,
-    restoreSampleData,
+    resetLocalDefaults,
     pushCustomerNotification,
     notify,
   } = usePharmacy();
@@ -487,7 +487,7 @@ export function AdminSettings() {
           </div>
           <div>
             <h2 className="text-base font-bold text-[#1E3140]">
-              {isRtl ? 'إرسال إشعار محلي للعملاء (تجريبي)' : 'Push Local Customer Notification'}
+              {isRtl ? 'إرسال إشعار محلي للعملاء' : 'Push Local Customer Notification'}
             </h2>
             <p className="text-xs text-[#6C808F]">
               {isRtl
@@ -569,7 +569,7 @@ export function AdminSettings() {
           <p>
             {isRtl ? 'الأوراق النشطة:' : 'Synced Sheets:'}{' '}
             <span className="font-mono font-semibold text-[#1E3140]">
-              Products (12 cols), Categories (5 cols), Offers ({remoteSync.offersSheetExists ? 'active' : 'created on first write'}), Media ({remoteSync.mediaSheetExists ? 'active' : 'created on first upload'}), Settings
+              Products (12 cols), Categories (5 cols), Offers ({remoteSync.offersSheetExists ? 'active' : 'created on first write'}), Media ({remoteSync.mediaSheetExists ? 'active' : 'created on first upload'}), Settings (includes galleryItems, topNavItems, brands)
             </span>
           </p>
           <p className="leading-relaxed">
@@ -610,7 +610,7 @@ export function AdminSettings() {
         danger
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => {
-          restoreSampleData();
+          resetLocalDefaults();
           setConfirmReset(false);
         }}
       />

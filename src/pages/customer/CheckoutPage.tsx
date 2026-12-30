@@ -681,8 +681,8 @@ export function CheckoutPage() {
           {hasLocalOnlyDiscountDifference && (
             <div className="bg-[#FEF6E7] border border-[#F0D7A6] rounded-xl p-3 text-xs text-[#8A5A1A] leading-relaxed">
               {isRtl
-                ? 'ملاحظة: يتم احتساب إجمالي الطلب الإلكتروني وفق الأسعار والعروض المسجلة على الخادم فقط. نقاط الولاء أو العروض المحلية التجريبية لا تُخصم تلقائياً حالياً عند إرسال الطلب الإلكتروني.'
-                : 'Note: Online orders are priced using server-registered prices and offers only. Local loyalty points or preview offers are not applied automatically on online checkout yet.'}
+                ? 'ملاحظة: يتم احتساب إجمالي الطلب الإلكتروني وفق الأسعار والعروض المسجلة على الخادم فقط. نقاط الولاء أو العروض المحفوظة محلياً فقط لا تُخصم تلقائياً عند إرسال الطلب الإلكتروني.'
+                : 'Note: Online orders are priced using server-registered prices and offers only. Loyalty points and local-only offers are not applied automatically on online checkout.'}
             </div>
           )}
 

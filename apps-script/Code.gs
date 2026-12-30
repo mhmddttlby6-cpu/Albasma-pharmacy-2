@@ -104,6 +104,8 @@ var PUBLIC_SETTING_KEYS = {
   womenPromoSubtitleAr: true,
   whatsapp: true,
   galleryItems: true,
+  topNavItems: true,
+  brands: true,
   promotionsConfig: true,
 };
 

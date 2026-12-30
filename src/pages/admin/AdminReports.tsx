@@ -74,7 +74,7 @@ export function AdminReports() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#1E3140]">
-            {isRtl ? 'التقارير والتحليلات التجريبية' : 'Reports & Exports'}
+            {isRtl ? 'التقارير والتحليلات' : 'Reports & Exports'}
           </h1>
           <p className="text-sm text-[#6C808F] mt-1">
             {isRtl
@@ -114,7 +114,7 @@ export function AdminReports() {
       {/* Summary metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5">
-          <p className="text-xs text-[#6C808F]">{isRtl ? 'إجمالي المبيعات (تجريبي)' : 'Demo Sales Total'}</p>
+          <p className="text-xs text-[#6C808F]">{isRtl ? 'إجمالي المبيعات (السجل المحلي)' : 'Total Sales (Local)'}</p>
           <p className="text-2xl font-bold text-[#1D6F8A] mt-1 tabular-nums">
             {formatCurrency(summary.totalSales, locale, settings.currencyAr, settings.currencyEn)}
           </p>

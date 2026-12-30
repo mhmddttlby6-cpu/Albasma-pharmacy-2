@@ -112,10 +112,6 @@ export function ProductDetailPage() {
     .filter((p) => p.brandId === product.brandId || p.brand.toLowerCase() === product.brand.toLowerCase())
     .slice(0, 4);
 
-  const frequentlyTogether = otherActive
-    .filter((p) => p.categoryId === product.categoryId || p.bestSeller)
-    .slice(0, 2);
-
   const relatedOffers = getActivePromotions(promotions).filter(
     (pr) =>
       pr.productIds?.includes(product.id) ||
@@ -515,40 +511,6 @@ export function ProductDetailPage() {
               </div>
             ))}
           </div>
-        </section>
-      )}
-
-      {/* Frequently Purchased Together */}
-      {frequentlyTogether.length > 0 && (
-        <section className="bg-white rounded-2xl border border-[#E2EBF0] p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="text-center md:text-start">
-            <h2 className="text-base sm:text-lg font-extrabold text-[#1E3140]">
-              {isRtl ? 'يُشترى معاً بشكل متكرر' : 'Frequently Purchased Together'}
-            </h2>
-            <p className="text-xs text-[#6C808F] mt-1">
-              {isRtl ? 'أضف هذا المنتج مع خيار شائع من الصيدلية.' : 'Add this product alongside popular items.'}
-            </p>
-          </div>
-          <div className="flex items-center gap-2.5 flex-wrap justify-center">
-            {[product, ...frequentlyTogether.slice(0, 1)].map((p, idx) => (
-              <React.Fragment key={p.id}>
-                <div className="w-22 sm:w-24 bg-[#F5F8FA] rounded-xl border border-[#E2EBF0] p-1.5 text-center">
-                  <div className="aspect-square rounded-lg overflow-hidden p-1 mb-1">
-                    <ProductImage src={p.image} alt={p.nameAr} fit="contain" className="w-full h-full" />
-                  </div>
-                  <p className="text-[10px] font-bold text-[#1E3140] truncate">{p.brand}</p>
-                </div>
-                {idx === 0 && <span className="text-lg font-bold text-[var(--theme-primary)]">+</span>}
-              </React.Fragment>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => addBundleToCart([product.id, frequentlyTogether[0].id], 'المجموعة المختارة')}
-            className="btn-press px-5 py-2.5 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-xs sm:text-sm font-bold whitespace-nowrap min-h-[44px]"
-          >
-            {isRtl ? 'أضف الاثنين للسلة' : 'Add Both to Cart'}
-          </button>
         </section>
       )}
 

@@ -1,6 +1,19 @@
 import { apiRequest, ApiJsonResponse } from './apiClient';
 import type { PublicMediaAsset } from './mediaApi';
-import { Category, GalleryCategory, GalleryItem, Offer, PharmacySettings, Product, TargetAudience } from '../types/pharmacy';
+import {
+  Brand,
+  Category,
+  GalleryCategory,
+  GalleryItem,
+  Offer,
+  PharmacySettings,
+  Product,
+  TargetAudience,
+  TopNavIconName,
+  TopNavItemConfig,
+  TopNavTargetRoute,
+  TopNavTone,
+} from '../types/pharmacy';
 
 /**
  * Field synchronization matrix matching the confirmed Google Sheets schemas.
@@ -508,6 +521,210 @@ export function serializeGalleryItemsForRemote(items: GalleryItem[]): string {
       return clean;
     });
   return JSON.stringify(normalized);
+}
+
+const VALID_TOP_NAV_TARGETS = new Set<TopNavTargetRoute>([
+  'offers',
+  'discounts',
+  'bundles',
+  'events',
+  'seasonal',
+  'brands',
+  'shop',
+  'request',
+  'info',
+]);
+
+const VALID_TOP_NAV_ICONS = new Set<TopNavIconName>([
+  'tag',
+  'percent',
+  'package',
+  'calendar',
+  'sparkles',
+  'award',
+  'grid',
+  'pill',
+  'info',
+  'heart',
+  'user',
+  'megaphone',
+  'star',
+  'gift',
+]);
+
+const VALID_TOP_NAV_TONES = new Set<TopNavTone>([
+  'blue',
+  'mint',
+  'teal',
+  'slate',
+  'amber',
+]);
+
+/**
+ * Keeps existing state intact when a remote setting key is absent or malformed (`null`),
+ * ensuring empty local defaults or partial responses never overwrite valid remote data.
+ */
+export function resolveSyncedSettingUpdate<T>(remoteValue: T | null, currentValue: T): T {
+  return remoteValue !== null ? remoteValue : currentValue;
+}
+
+/**
+ * Parses centralized `topNavItems` JSON from Google Sheets `Settings`.
+ * Returns `null` if the key is absent or malformed (so local/current state is preserved safely).
+ */
+export function parseTopNavItemsSetting(rows: SheetSettingRow[]): TopNavItemConfig[] | null {
+  const entry = rows.find((r) => String(r.key || '').trim() === 'topNavItems');
+  if (!entry) return null;
+
+  let parsed: unknown = entry.value;
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const out: TopNavItemConfig[] = [];
+  const seen = new Set<string>();
+  parsed.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    const labelAr = String(obj.labelAr || '').trim();
+    const labelEn = String(obj.labelEn || '').trim();
+    if (!id || seen.has(id) || (!labelAr && !labelEn)) return;
+
+    const rawTarget = String(obj.target || '').trim().toLowerCase() as TopNavTargetRoute;
+    const rawIcon = String(obj.iconName || '').trim().toLowerCase() as TopNavIconName;
+    const rawTone = String(obj.tone || '').trim().toLowerCase() as TopNavTone;
+    if (!VALID_TOP_NAV_TARGETS.has(rawTarget)) return;
+    if (!VALID_TOP_NAV_ICONS.has(rawIcon)) return;
+    if (!VALID_TOP_NAV_TONES.has(rawTone)) return;
+
+    seen.add(id);
+    const orderNum = Number(obj.order);
+    out.push({
+      id,
+      labelAr: labelAr || labelEn,
+      labelEn: labelEn || labelAr,
+      target: rawTarget,
+      iconName: rawIcon,
+      tone: rawTone,
+      visible: parseBoolFlag(obj.visible, true),
+      order: Number.isFinite(orderNum) && orderNum >= 0 ? Math.floor(orderNum) : idx + 1,
+    });
+  });
+
+  return out.sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+export function serializeTopNavItemsForRemote(items: TopNavItemConfig[]): string {
+  const normalized = [...items]
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map((item, idx) => ({
+      id: item.id.trim(),
+      labelAr: (item.labelAr || item.labelEn).trim(),
+      labelEn: (item.labelEn || item.labelAr).trim(),
+      target: item.target,
+      iconName: item.iconName,
+      tone: item.tone,
+      visible: Boolean(item.visible),
+      order: idx + 1,
+    }));
+  return JSON.stringify(normalized);
+}
+
+/**
+ * Parses centralized `brands` JSON from Google Sheets `Settings`.
+ * Rejects Base64 data URLs and unsafe non-HTTPS image URLs.
+ * Returns `null` if the key is absent or malformed (preserving current state safely).
+ */
+export function parseBrandsSetting(rows: SheetSettingRow[]): Brand[] | null {
+  const entry = rows.find((r) => String(r.key || '').trim() === 'brands');
+  if (!entry) return null;
+
+  let parsed: unknown = entry.value;
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const out: Brand[] = [];
+  const seen = new Set<string>();
+  parsed.forEach((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    const name = String(obj.name || '').trim();
+    const nameAr = String(obj.nameAr || '').trim();
+    if (!id || seen.has(id) || (!name && !nameAr)) return;
+
+    const rawLogo = typeof obj.logo === 'string' ? obj.logo.trim() : '';
+    const logo = rawLogo && isRemoteSafeImageUrl(rawLogo) ? rawLogo : '';
+
+    seen.add(id);
+    out.push({
+      id,
+      name: name || nameAr,
+      nameAr: nameAr || name,
+      logo,
+      descriptionAr: typeof obj.descriptionAr === 'string' ? obj.descriptionAr.trim() : '',
+      descriptionEn: typeof obj.descriptionEn === 'string' ? obj.descriptionEn.trim() : '',
+      featured: parseBoolFlag(obj.featured, false),
+      active: parseBoolFlag(obj.active, true),
+    });
+  });
+
+  return out;
+}
+
+export function serializeBrandsForRemote(items: Brand[]): string {
+  const normalized = items.map((brand) => ({
+    id: brand.id.trim(),
+    name: (brand.name || brand.nameAr).trim(),
+    nameAr: (brand.nameAr || brand.name).trim(),
+    logo: brand.logo ? brand.logo.trim() : '',
+    descriptionAr: (brand.descriptionAr || '').trim(),
+    descriptionEn: (brand.descriptionEn || '').trim(),
+    featured: Boolean(brand.featured),
+    active: Boolean(brand.active),
+  }));
+  return JSON.stringify(normalized);
+}
+
+/**
+ * Backfills missing `brand.logo` URLs from legacy Google Drive assets stored as
+ * `entityType: 'banner'` with `entityId: 'brand-img-<brandId>'`.
+ * Never overwrites an existing brand.logo URL.
+ */
+export function mergeBrandMediaBackfill(brands: Brand[], activeMedia: PublicMediaAsset[]): Brand[] {
+  const remoteBrandMedia = activeMedia
+    .filter((m) => m.entityType === 'banner' && String(m.entityId || '').startsWith('brand-img-') && m.imageUrl)
+    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  if (remoteBrandMedia.length === 0) return brands;
+
+  const latestBrandImageById = new Map<string, string>();
+  for (const asset of remoteBrandMedia) {
+    const brandId = String(asset.entityId).slice('brand-img-'.length);
+    if (brandId) {
+      latestBrandImageById.set(brandId, asset.imageUrl);
+    }
+  }
+  return brands.map((brand) => {
+    if (brand.logo) return brand;
+    const url = latestBrandImageById.get(brand.id);
+    return url ? {...brand, logo: url} : brand;
+  });
 }
 
 // --- Public Storefront API ---

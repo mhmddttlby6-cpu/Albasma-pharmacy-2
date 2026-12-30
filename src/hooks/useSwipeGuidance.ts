@@ -1,87 +1,135 @@
 import {RefObject, useEffect, useState} from 'react';
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+export function computeRtlPeekOffset(isRtl: boolean, distance = 28): number {
+  return isRtl ? -Math.abs(distance) : Math.abs(distance);
 }
 
 /**
- * Triggers a subtle one-time sideways nudge & settle wiggle class when a
- * horizontally scrollable container first enters the viewport and actually overflows.
- * Automatically respects prefers-reduced-motion and stops immediately on user interaction.
+ * Triggers a gentle, one-time horizontal scroll peek & return when a scrollable track
+ * enters the viewport AND actually overflows.
+ * - Uses scrollTo/scrollBy instead of CSS transform on the scrollbox so the container itself
+ *   never shifts away from the screen edge.
+ * - Re-checks overflow when `itemCount` changes or the container resizes (handles async loading).
+ * - Dynamically listens to prefers-reduced-motion changes.
+ * - Cancels immediately on user touch, pointer, or wheel interaction.
  */
 export function useSwipeGuidance(
   ref: RefObject<HTMLElement | null>,
   isRtl: boolean,
   enabled = true,
+  itemCount = 0,
 ): {guidanceClass: string; dismissGuidance: () => void} {
-  const [active, setActive] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
     const el = ref.current;
-    if (!enabled || !el || prefersReducedMotion()) return;
+    if (!enabled || dismissed || !el || typeof window === 'undefined') return;
 
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let reduced = motionQuery?.matches ?? false;
     let triggered = false;
-    let endTimer: number | null = null;
-    let observer: IntersectionObserver | null = null;
+    let inView = false;
+    let cancelled = false;
+    let peekTimer: number | null = null;
+    let returnTimer: number | null = null;
+    let intersectionObserver: IntersectionObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
 
-    const stop = () => {
-      if (endTimer !== null) {
-        window.clearTimeout(endTimer);
-        endTimer = null;
+    const clearTimers = () => {
+      if (peekTimer !== null) {
+        window.clearTimeout(peekTimer);
+        peekTimer = null;
       }
-      setActive(false);
+      if (returnTimer !== null) {
+        window.clearTimeout(returnTimer);
+        returnTimer = null;
+      }
     };
 
+    const handleMotionChange = (e: MediaQueryListEvent) => {
+      reduced = e.matches;
+      if (reduced) {
+        cancelled = true;
+        clearTimers();
+      }
+    };
+    motionQuery?.addEventListener?.('change', handleMotionChange);
+
     const onUserInteract = () => {
+      cancelled = true;
       triggered = true;
-      stop();
-      observer?.disconnect();
+      clearTimers();
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
     };
 
     el.addEventListener('touchstart', onUserInteract, {passive: true, once: true});
     el.addEventListener('pointerdown', onUserInteract, {passive: true, once: true});
     el.addEventListener('wheel', onUserInteract, {passive: true, once: true});
 
-    const triggerIfOverflowing = () => {
-      if (triggered) return;
-      const current = ref.current;
-      if (!current || prefersReducedMotion()) return;
-      if (current.scrollWidth <= current.clientWidth + 8) return;
+    const tryTrigger = () => {
+      if (triggered || cancelled || reduced || !inView) return;
+      const track = ref.current;
+      if (!track || typeof track.scrollTo !== 'function') return;
+      if (track.scrollWidth <= track.clientWidth + 8) return;
+      // Only nudge when user is still at the start edge.
+      if (Math.abs(track.scrollLeft) > 6) {
+        triggered = true;
+        return;
+      }
 
       triggered = true;
-      setActive(true);
-      observer?.disconnect();
-      endTimer = window.setTimeout(() => {
-        setActive(false);
-        endTimer = null;
-      }, 1250);
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
+
+      peekTimer = window.setTimeout(() => {
+        if (cancelled || reduced || !ref.current) return;
+        const peekOffset = computeRtlPeekOffset(isRtl, 32);
+        ref.current.scrollTo({left: peekOffset, behavior: 'smooth'});
+        returnTimer = window.setTimeout(() => {
+          if (cancelled || reduced || !ref.current) return;
+          ref.current.scrollTo({left: 0, behavior: 'smooth'});
+        }, 520);
+      }, 280);
     };
 
     if (typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(
+      intersectionObserver = new IntersectionObserver(
         (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            triggerIfOverflowing();
-          }
+          inView = entries.some((entry) => entry.isIntersecting);
+          if (inView) tryTrigger();
         },
         {threshold: 0.35},
       );
-      observer.observe(el);
+      intersectionObserver.observe(el);
     } else {
-      triggerIfOverflowing();
+      inView = true;
+      tryTrigger();
     }
 
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        if (inView) tryTrigger();
+      });
+      resizeObserver.observe(el);
+    }
+
+    // Also attempt once after async itemCount updates render.
+    const checkAfterPaint = window.requestAnimationFrame(tryTrigger);
+
     return () => {
-      observer?.disconnect();
-      if (endTimer !== null) window.clearTimeout(endTimer);
+      window.cancelAnimationFrame(checkAfterPaint);
+      clearTimers();
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
+      motionQuery?.removeEventListener?.('change', handleMotionChange);
       el.removeEventListener('touchstart', onUserInteract);
       el.removeEventListener('pointerdown', onUserInteract);
       el.removeEventListener('wheel', onUserInteract);
     };
-  }, [ref, enabled]);
+  }, [ref, isRtl, enabled, itemCount, dismissed]);
 
-  const dismissGuidance = () => setActive(false);
-  const guidanceClass = active ? (isRtl ? 'swipe-guidance-rtl' : 'swipe-guidance-ltr') : '';
-  return {guidanceClass, dismissGuidance};
+  const dismissGuidance = () => setDismissed(true);
+  // Keep empty string so scrollable containers never receive CSS transform shifting them off-screen.
+  return {guidanceClass: '', dismissGuidance};
 }

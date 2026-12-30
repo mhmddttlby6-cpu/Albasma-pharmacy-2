@@ -61,11 +61,11 @@ export function HomePage() {
   const ArrowIcon = isRtl ? ArrowLeft : ArrowRight;
   const cur = (n: number) => formatCurrency(n, locale, settings.currencyAr, settings.currencyEn);
 
-  const {guidanceClass: categoriesGuidance} = useSwipeGuidance(categoriesTrackRef, isRtl);
-  const {guidanceClass: subcategoriesGuidance} = useSwipeGuidance(subcategoriesTrackRef, isRtl);
-  const {guidanceClass: discountsGuidance} = useSwipeGuidance(discountsTrackRef, isRtl);
-  const {guidanceClass: newArrivalsGuidance} = useSwipeGuidance(newArrivalsTrackRef, isRtl);
-  const {guidanceClass: brandsGuidance} = useSwipeGuidance(brandsTrackRef, isRtl);
+  const {guidanceClass: categoriesGuidance} = useSwipeGuidance(categoriesTrackRef, isRtl, true, categories.length);
+  const {guidanceClass: subcategoriesGuidance} = useSwipeGuidance(subcategoriesTrackRef, isRtl, true, categories.length);
+  const {guidanceClass: discountsGuidance} = useSwipeGuidance(discountsTrackRef, isRtl, true, products.length);
+  const {guidanceClass: newArrivalsGuidance} = useSwipeGuidance(newArrivalsTrackRef, isRtl, true, products.length);
+  const {guidanceClass: brandsGuidance} = useSwipeGuidance(brandsTrackRef, isRtl, true, brands.length);
 
   const allActiveProducts = useMemo(() => products.filter((p) => p.active), [products]);
   const activeCategories = useMemo(
@@ -212,20 +212,20 @@ export function HomePage() {
     [brands],
   );
 
-  // Automatic smooth 2-second carousel movement (viewport-aware, pauses on user interaction, respects reduced motion)
+  // Automatic staggered carousel movement (viewport-aware, pauses on touch/scroll momentum, respects reduced motion)
   useAutoCarousel(discountsTrackRef, {
     isRtl,
-    intervalMs: 2000,
+    intervalMs: 2600,
     enabled: discountedProducts.length > 1,
   });
   useAutoCarousel(newArrivalsTrackRef, {
     isRtl,
-    intervalMs: 2000,
+    intervalMs: 3200,
     enabled: newArrivalProducts.length > 1,
   });
   useAutoCarousel(brandsTrackRef, {
     isRtl,
-    intervalMs: 2000,
+    intervalMs: 3800,
     enabled: activeBrands.length > 1,
   });
 
@@ -735,7 +735,7 @@ export function HomePage() {
           </div>
           <div
             ref={discountsTrackRef}
-            className={`flex flex-nowrap gap-2 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory touch-pan-x overscroll-x-contain scroll-smooth pb-2 ${discountsGuidance}`}
+            className={`flex flex-nowrap gap-2 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-proximity touch-pan-x overscroll-x-contain scroll-smooth pb-2 ${discountsGuidance}`}
           >
             {discountedProducts.map((p) => (
               <div
@@ -770,7 +770,7 @@ export function HomePage() {
           </div>
           <div
             ref={newArrivalsTrackRef}
-            className={`flex flex-nowrap gap-2 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory touch-pan-x overscroll-x-contain scroll-smooth pb-2 ${newArrivalsGuidance}`}
+            className={`flex flex-nowrap gap-2 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-proximity touch-pan-x overscroll-x-contain scroll-smooth pb-2 ${newArrivalsGuidance}`}
           >
             {newArrivalProducts.map((p) => (
               <div
@@ -806,7 +806,7 @@ export function HomePage() {
             </div>
             <div
               ref={brandsTrackRef}
-              className={`flex flex-nowrap gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory touch-pan-x overscroll-x-contain scroll-smooth pb-1.5 ${brandsGuidance}`}
+              className={`flex flex-nowrap gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar snap-x snap-proximity touch-pan-x overscroll-x-contain scroll-smooth pb-1.5 ${brandsGuidance}`}
             >
               {activeBrands.slice(0, 12).map((brand) => {
                 const displayName = isRtl ? brand.nameAr || brand.name : brand.name || brand.nameAr;

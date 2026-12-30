@@ -76,7 +76,7 @@ export function ProductCard({
         <button
           type="button"
           onClick={handleFav}
-          className={`btn-press absolute rounded-full flex items-center justify-center transition-colors bg-white/90 hover:bg-white shadow-xs border border-[#E2EBF0]/80 ${
+          className={`btn-press absolute rounded-full flex items-center justify-center transition-colors bg-white/95 hover:bg-white shadow-xs border border-[#E2EBF0]/90 before:absolute before:-inset-1.5 before:content-[''] ${
             compact ? 'top-1 end-1 w-6 h-6 sm:w-7.5 sm:h-7.5' : 'top-1.5 end-1.5 w-7.5 h-7.5 sm:w-8 sm:h-8'
           } ${favored ? 'text-[#9E424F]' : 'text-[#6C808F] hover:text-[#1E3140]'}`}
           aria-label={favored ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
@@ -93,9 +93,9 @@ export function ProductCard({
         {/* Single subtle discount indicator when a discount exists */}
         {pricing.discountPercent > 0 && (
           <span
-            className={`absolute bg-[#E7F4EF] text-[#1E6652] font-bold rounded-md tabular-nums ${
+            className={`absolute bg-[#E7F4EF]/95 text-[#1E6652] font-bold rounded-md tabular-nums ${
               compact
-                ? 'top-1 start-1 text-[9px] sm:text-[10px] px-1 py-0.5 leading-none'
+                ? 'bottom-1 start-1 text-[9px] sm:text-[10px] px-1 py-0.5 leading-none'
                 : 'top-1.5 start-1.5 text-[10.5px] px-1.5 py-0.5'
             }`}
           >
@@ -121,7 +121,7 @@ export function ProductCard({
           onClick={() => navigateCustomer('product', {productId: product.id})}
           className={`text-start font-bold text-[#1E3140] line-clamp-2 hover:text-[var(--theme-primary)] transition-colors ${
             compact
-              ? 'text-[11px] sm:text-[12.5px] leading-[1.3] min-h-[1.85rem] sm:min-h-[2.05rem] sm:mt-0.5'
+              ? 'text-[10.5px] sm:text-[12.5px] leading-[1.3] min-h-[1.8rem] sm:min-h-[2.05rem] sm:mt-0.5'
               : 'mt-0.5 text-[13px] sm:text-[14px] leading-[1.35] min-h-[2.35rem]'
           }`}
         >
@@ -166,10 +166,10 @@ export function ProductCard({
               : 'pt-2.5 flex items-center justify-between gap-2'
           }`}
         >
-          <div className={`flex flex-col leading-tight min-w-0 ${compact ? 'min-h-[1.8rem] justify-end' : ''}`}>
+          <div className={`flex flex-col leading-tight min-w-0 ${compact ? 'min-h-[1.85rem] justify-end' : ''}`}>
             <span
               className={`font-extrabold text-[var(--theme-primary)] tabular-nums truncate ${
-                compact ? 'text-[11.5px] sm:text-[13.5px]' : 'text-[14px] sm:text-[15px]'
+                compact ? 'text-[10.5px] sm:text-[13.5px]' : 'text-[14px] sm:text-[15px]'
               }`}
             >
               {formatCurrency(pricing.finalPrice, locale, settings.currencyAr, settings.currencyEn)}
@@ -177,7 +177,7 @@ export function ProductCard({
             {pricing.discountAmount > 0 && (
               <span
                 className={`text-[#879AA8] line-through tabular-nums truncate ${
-                  compact ? 'text-[9.5px] sm:text-[10.5px]' : 'text-[11px]'
+                  compact ? 'text-[9px] sm:text-[10.5px]' : 'text-[11px]'
                 }`}
               >
                 {formatCurrency(pricing.originalPrice, locale, settings.currencyAr, settings.currencyEn)}
@@ -191,7 +191,7 @@ export function ProductCard({
               onClick={() => navigateCustomer('request')}
               className={`btn-press font-bold text-[var(--theme-primary)] bg-[var(--theme-soft)] hover:opacity-90 rounded-lg whitespace-nowrap ${
                 compact
-                  ? 'w-full h-7 sm:h-8 px-2 text-[10.5px] sm:text-[11px]'
+                  ? 'w-full h-8 px-1.5 text-[10.5px] sm:text-[11px]'
                   : 'h-8 px-2.5 text-[11px] shrink-0'
               }`}
             >
@@ -203,7 +203,7 @@ export function ProductCard({
               onClick={handleAdd}
               className={`btn-press inline-flex items-center justify-center gap-1 font-bold text-white bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] rounded-lg whitespace-nowrap ${
                 compact
-                  ? 'w-full h-7 sm:h-8 px-1.5 sm:px-2.5 text-[10.5px] sm:text-xs'
+                  ? 'w-full h-8 px-1.5 sm:px-2.5 text-[10.5px] sm:text-xs'
                   : 'h-8 sm:h-9 px-2.5 sm:px-3 text-[11px] sm:text-xs shrink-0'
               }`}
               aria-label={locale === 'ar' ? `إضافة ${name} للسلة` : `Add ${name} to cart`}

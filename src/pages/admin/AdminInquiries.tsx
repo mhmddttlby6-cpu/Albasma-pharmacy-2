@@ -30,8 +30,8 @@ export function AdminInquiries() {
         </h1>
         <p className="text-sm text-[#6C808F] mt-1">
           {isRtl
-            ? 'سجل محلي تجريبي لاستفسارات العملاء وطلبات المنتجات غير المتوفرة.'
-            : 'Local demo queue for customer product inquiries and unavailability requests.'}
+            ? 'سجل محلي في هذا المتصفح لاستفسارات العملاء وطلبات المنتجات غير المتوفرة.'
+            : 'Local browser queue for customer product inquiries and unavailability requests.'}
         </p>
       </div>
 

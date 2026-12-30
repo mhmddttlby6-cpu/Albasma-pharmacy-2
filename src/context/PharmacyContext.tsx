@@ -21,9 +21,15 @@ import {
   mapSheetCategoryToFrontend,
   mapSheetOfferToFrontend,
   mapSheetProductToFrontend,
+  mergeBrandMediaBackfill,
   mergeSheetSettings,
+  parseBrandsSetting,
   parseGalleryItemsSetting,
+  parseTopNavItemsSetting,
+  resolveSyncedSettingUpdate,
+  serializeBrandsForRemote,
   serializeGalleryItemsForRemote,
+  serializeTopNavItemsForRemote,
   setAdminCategoryActive,
   setAdminOfferActive,
   setAdminProductActive,
@@ -119,6 +125,8 @@ export interface RemoteSyncState {
   offersSheetExists: boolean;
   mediaSheetExists: boolean;
   gallerySyncedFromRemote: boolean;
+  topNavSyncedFromRemote: boolean;
+  brandsSyncedFromRemote: boolean;
 }
 
 interface PharmacyContextValue {
@@ -255,8 +263,8 @@ interface PharmacyContextValue {
   saveCategory: (category: Category) => Promise<boolean>;
   deleteCategory: (categoryId: string) => Promise<boolean>;
   reorderCategories: (next: Category[]) => void;
-  saveBrand: (brand: Brand) => void;
-  deleteBrand: (brandId: string) => void;
+  saveBrand: (brand: Brand) => Promise<boolean>;
+  deleteBrand: (brandId: string) => Promise<boolean>;
   savePromotion: (promo: Omit<Promotion, 'id'> & {id?: string}) => void;
   deletePromotion: (promoId: string) => void;
   saveBanner: (banner: Omit<PromoBanner, 'id'> & {id?: string}) => void;
@@ -268,13 +276,13 @@ interface PharmacyContextValue {
   archiveGalleryItem: (id: string) => Promise<boolean>;
   restoreGalleryItem: (id: string) => Promise<boolean>;
   saveHomeSections: (next: HomeSectionConfig[]) => void;
-  saveTopNavItems: (next: TopNavItemConfig[]) => void;
+  saveTopNavItems: (next: TopNavItemConfig[]) => Promise<boolean>;
   updateLoyaltyConfig: (next: LoyaltyConfig) => void;
   saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
   deleteOffer: (offerId: string) => Promise<boolean>;
   toggleOfferActive: (offerId: string) => Promise<boolean>;
   updateSettings: (next: PharmacySettings) => Promise<boolean>;
-  restoreSampleData: () => void;
+  resetLocalDefaults: () => void;
 
   // Toasts & Transition
   toasts: ToastItem[];
@@ -435,6 +443,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     offersSheetExists: false,
     mediaSheetExists: false,
     gallerySyncedFromRemote: false,
+    topNavSyncedFromRemote: false,
+    brandsSyncedFromRemote: false,
   });
 
   // Persistence effects (void callbacks)
@@ -690,25 +700,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
 
       // Backfill brand images stored in Google Drive as banner assets with entityId prefix "brand-img-".
       // Never overwrite an existing brand.logo URL.
-      const remoteBrandMedia = activeMedia
-        .filter((m) => m.entityType === 'banner' && String(m.entityId || '').startsWith('brand-img-') && m.imageUrl)
-        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-      if (remoteBrandMedia.length > 0) {
-        const latestBrandImageById = new Map<string, string>();
-        for (const asset of remoteBrandMedia) {
-          const brandId = String(asset.entityId).slice('brand-img-'.length);
-          if (brandId) {
-            latestBrandImageById.set(brandId, asset.imageUrl);
-          }
-        }
-        setBrands((prev) =>
-          prev.map((brand) => {
-            if (brand.logo) return brand;
-            const url = latestBrandImageById.get(brand.id);
-            return url ? {...brand, logo: url} : brand;
-          }),
-        );
-      }
+      setBrands((prev) => mergeBrandMediaBackfill(prev, activeMedia));
 
       const logoAssets = activeMedia
         .filter((m) => m.entityType === 'logo' && m.imageUrl)
@@ -731,6 +723,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
       const remoteMedia = Array.isArray(res.data.media) ? res.data.media : [];
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
+      const remoteTopNav = parseTopNavItemsSetting(remoteSettings);
+      const remoteBrands = parseBrandsSetting(remoteSettings);
       const remotePromoConfig = parsePromotionsConfigSetting(remoteSettings);
 
       setProducts((prev) => {
@@ -751,9 +745,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       if (remoteSettings.length > 0) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
-      if (remoteGallery !== null) {
-        setGalleryItems(remoteGallery);
-      }
+      setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
+      setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
+      setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
       setMediaAssets(remoteMedia);
       applyMediaHydration(remoteMedia);
       setRemoteSync((prev) => ({
@@ -762,6 +756,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         error: null,
         lastSyncedAt: new Date().toISOString(),
         gallerySyncedFromRemote: remoteGallery !== null,
+        topNavSyncedFromRemote: remoteTopNav !== null,
+        brandsSyncedFromRemote: remoteBrands !== null,
       }));
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'BACKEND_UNAVAILABLE') {
@@ -822,9 +818,11 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         setSettings((prev) => mergeSheetSettings(remoteSettings, prev));
       }
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
-      if (remoteGallery !== null) {
-        setGalleryItems(remoteGallery);
-      }
+      const remoteTopNav = parseTopNavItemsSetting(remoteSettings);
+      const remoteBrands = parseBrandsSetting(remoteSettings);
+      setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
+      setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
+      setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
       setMediaAssets(activeRemoteMedia);
       applyMediaHydration(activeRemoteMedia);
 
@@ -836,6 +834,8 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         offersSheetExists: Boolean(offRes.exists),
         mediaSheetExists: Boolean(mediaRes.exists),
         gallerySyncedFromRemote: remoteGallery !== null,
+        topNavSyncedFromRemote: remoteTopNav !== null,
+        brandsSyncedFromRemote: remoteBrands !== null,
       });
     } catch (err) {
       const message =
@@ -1829,22 +1829,72 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   }, []);
 
   const saveBrand = useCallback(
-    (brand: Brand) => {
-      setBrands((prev) => {
-        const exists = prev.some((b) => b.id === brand.id);
-        return exists ? prev.map((b) => (b.id === brand.id ? brand : b)) : [...prev, brand];
-      });
-      notify('تم حفظ العلامة التجارية بنجاح.', 'success');
+    async (brand: Brand): Promise<boolean> => {
+      const exists = brands.some((b) => b.id === brand.id);
+      const nextBrands = exists ? brands.map((b) => (b.id === brand.id ? brand : b)) : [...brands, brand];
+
+      if (adminAuth.status === 'authenticated') {
+        if (brand.logo && brand.logo.trim().toLowerCase().startsWith('data:')) {
+          notify(
+            'لا يمكن مزامنة صورة Base64 محلية عبر Google Sheets. ارفع الصورة إلى Google Drive أو استخدم رابط HTTPS.',
+            'warning',
+          );
+          return false;
+        }
+        if (brand.logo && !isRemoteSafeImageUrl(brand.logo)) {
+          notify('رابط صورة العلامة التجارية غير مدعوم للمزامنة. استخدم رابط HTTPS أو مسار يبدأ بـ /.', 'warning');
+          return false;
+        }
+        try {
+          await saveAdminSettings({brands: serializeBrandsForRemote(nextBrands)});
+          setBrands(nextBrands);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            brandsSyncedFromRemote: true,
+          }));
+          notify('تم حفظ العلامة التجارية ومزامنتها عبر جميع الأجهزة بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة العلامة التجارية مع Google Sheets.');
+          return false;
+        }
+      }
+
+      setBrands(nextBrands);
+      notify('تم حفظ العلامة التجارية محلياً في هذا المتصفح فقط (المزامنة المركزية غير متاحة).', 'warning');
+      return true;
     },
-    [notify],
+    [adminAuth.status, brands, handleAdminApiError, notify],
   );
 
   const deleteBrand = useCallback(
-    (brandId: string) => {
-      setBrands((prev) => prev.filter((b) => b.id !== brandId));
-      notify('تم حذف العلامة التجارية.', 'info');
+    async (brandId: string): Promise<boolean> => {
+      const nextBrands = brands.filter((b) => b.id !== brandId);
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({brands: serializeBrandsForRemote(nextBrands)});
+          setBrands(nextBrands);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            brandsSyncedFromRemote: true,
+          }));
+          notify('تم حذف العلامة التجارية ومزامنة التغيير بنجاح.', 'info');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حذف العلامة التجارية من Google Sheets.');
+          return false;
+        }
+      }
+
+      setBrands(nextBrands);
+      notify('تم حذف العلامة التجارية محلياً في هذا المتصفح فقط (المزامنة المركزية غير متاحة).', 'warning');
+      return true;
     },
-    [notify],
+    [adminAuth.status, brands, handleAdminApiError, notify],
   );
 
   const savePromotion = useCallback(
@@ -2068,11 +2118,31 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   );
 
   const saveTopNavItems = useCallback(
-    (next: TopNavItemConfig[]) => {
-      setTopNavItems(next.map((item, idx) => ({...item, order: idx + 1})));
-      notify('تم حفظ عناصر شريط التنقل العلوي.', 'success');
+    async (next: TopNavItemConfig[]): Promise<boolean> => {
+      const normalized = next.map((item, idx) => ({...item, order: idx + 1}));
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({topNavItems: serializeTopNavItemsForRemote(normalized)});
+          setTopNavItems(normalized);
+          setRemoteSync((prev) => ({
+            ...prev,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+            topNavSyncedFromRemote: true,
+          }));
+          notify('تم حفظ شريط التنقل العلوي ومزامنته عبر جميع الأجهزة بنجاح.', 'success');
+          return true;
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّرت مزامنة شريط التنقل العلوي مع Google Sheets.');
+          return false;
+        }
+      }
+
+      setTopNavItems(normalized);
+      notify('تم حفظ شريط التنقل العلوي محلياً في هذا المتصفح فقط (المزامنة المركزية غير متاحة).', 'warning');
+      return true;
     },
-    [notify],
+    [adminAuth.status, handleAdminApiError, notify],
   );
 
   const updateLoyaltyConfig = useCallback(
@@ -2204,7 +2274,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [adminAuth.status, handleAdminApiError, notify],
   );
 
-  const restoreSampleData = useCallback(() => {
+  const resetLocalDefaults = useCallback(() => {
     const fresh = pharmacyRepository.restoreDefaults();
     setProducts(fresh.products);
     setCategories(fresh.categories);
@@ -2333,7 +2403,7 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     deleteOffer,
     toggleOfferActive,
     updateSettings,
-    restoreSampleData,
+    resetLocalDefaults,
     toasts,
     notify,
     dismissToast,

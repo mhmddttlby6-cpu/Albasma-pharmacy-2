@@ -1,15 +1,26 @@
 import React, {useState} from 'react';
-import {Edit2, Eye, EyeOff, Plus, Star, Trash2, Upload, X} from 'lucide-react';
+import {Cloud, CloudOff, Edit2, Eye, EyeOff, Plus, Star, Trash2, Upload, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {Brand} from '../../types/pharmacy';
 import {ConfirmModal} from '../../components/Shared';
 
 export function AdminBrands() {
-  const {locale, brands, products, adminAuth, mediaAssets, uploadMediaAsset, saveBrand, deleteBrand, notify} =
-    usePharmacy();
+  const {
+    locale,
+    brands,
+    products,
+    adminAuth,
+    remoteSync,
+    mediaAssets,
+    uploadMediaAsset,
+    saveBrand,
+    deleteBrand,
+    notify,
+  } = usePharmacy();
   const isRtl = locale === 'ar';
 
   const [editing, setEditing] = useState<Brand | null>(null);
+  const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Brand | null>(null);
 
@@ -83,22 +94,32 @@ export function AdminBrands() {
     reader.readAsDataURL(file);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     if (!editing.name.trim() && !editing.nameAr.trim()) {
       notify(isRtl ? 'يرجى إدخال اسم العلامة التجارية.' : 'Brand name is required.', 'warning');
       return;
     }
-    saveBrand({
-      ...editing,
-      name: editing.name.trim() || editing.nameAr.trim(),
-      nameAr: editing.nameAr.trim() || editing.name.trim(),
-      descriptionAr: editing.descriptionAr.trim(),
-      descriptionEn: editing.descriptionEn.trim(),
-    });
-    setEditing(null);
+    setSaving(true);
+    try {
+      const ok = await saveBrand({
+        ...editing,
+        name: editing.name.trim() || editing.nameAr.trim(),
+        nameAr: editing.nameAr.trim() || editing.name.trim(),
+        descriptionAr: editing.descriptionAr.trim(),
+        descriptionEn: editing.descriptionEn.trim(),
+      });
+      if (ok) {
+        setEditing(null);
+      }
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const isRemoteSynced =
+    adminAuth.status === 'authenticated' && remoteSync.mode === 'remote';
 
   return (
     <div className="fade-enter space-y-6">
@@ -121,6 +142,30 @@ export function AdminBrands() {
           <Plus className="w-4 h-4" />
           <span>{isRtl ? 'إضافة علامة تجارية' : 'Add Brand'}</span>
         </button>
+      </div>
+
+      {/* Sync status banner */}
+      <div
+        className={`flex items-start gap-2.5 p-3.5 rounded-xl border text-xs leading-relaxed ${
+          isRemoteSynced
+            ? 'bg-[#E6F4EF] border-[#C6E4D9] text-[#1E6652]'
+            : 'bg-[#FDF4E6] border-[#EEDAB6] text-[#7D4B10]'
+        }`}
+      >
+        {isRemoteSynced ? (
+          <Cloud className="w-4 h-4 shrink-0 mt-0.5" />
+        ) : (
+          <CloudOff className="w-4 h-4 shrink-0 mt-0.5" />
+        )}
+        <span>
+          {isRemoteSynced
+            ? isRtl
+              ? 'متصل بـ Google Sheets (ورقة Settings / المفتاح brands): يتم حفظ بيانات العلامات التجارية ومزامنتها عبر جميع الأجهزة. الصور المرفوعة تُخزن في Google Drive (لا يُسمح بصور Base64).'
+              : 'Connected to Google Sheets (Settings / brands): brand metadata syncs across all devices. Uploaded images are stored in Google Drive (Base64 URLs rejected).'
+            : isRtl
+            ? 'تنبيه: المزامنة المركزية غير متاحة حالياً أو لست مسجّل الدخول كمشرف. التعديلات ستُحفظ محلياً في هذا المتصفح فقط ولن تظهر للأجهزة الأخرى.'
+            : 'Notice: Remote sync is unavailable or you are not signed in as admin. Brand changes will be saved locally in this browser only.'}
+        </span>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -420,9 +465,10 @@ export function AdminBrands() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold btn-press"
+                disabled={saving || uploadingImage}
+                className="px-5 py-2 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-semibold btn-press"
               >
-                حفظ العلامة
+                {saving ? (isRtl ? 'جاري الحفظ...' : 'Saving...') : isRtl ? 'حفظ العلامة' : 'Save Brand'}
               </button>
             </div>
           </form>
@@ -437,7 +483,7 @@ export function AdminBrands() {
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) deleteBrand(deleteTarget.id);
+          if (deleteTarget) void deleteBrand(deleteTarget.id);
           setDeleteTarget(null);
         }}
       />
