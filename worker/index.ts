@@ -430,10 +430,88 @@ function mapAdminUpstreamResponse(upstream: AppsScriptResponseBody): Response {
   }
   const errCode = upstream.error?.code || 'UPSTREAM_ERROR';
   const status = mapAppsScriptErrorStatus(errCode);
-  const message = SAFE_PASSTHROUGH_ERROR_CODES.has(errCode) && upstream.error?.message
-    ? upstream.error.message
-    : 'Unable to complete the requested operation.';
+  let message = 'Unable to complete the requested operation.';
+  if (errCode === 'INVALID_SECTION' || errCode === 'UNSUPPORTED_OP') {
+    message = 'خدمة المحادثة غير مفعّلة في نسخة Google Apps Script المنشورة حالياً. يرجى تحديث نشر السكربت الخلفي.';
+  } else if (errCode === 'UNAUTHORIZED') {
+    message = 'تعذّر التحقق من مفتاح الاتصال مع الخادم الخلفي (APPS_SCRIPT_SHARED_KEY).';
+  } else if (SAFE_PASSTHROUGH_ERROR_CODES.has(errCode) && upstream.error?.message) {
+    message = upstream.error.message;
+  }
   return errorResponse(status, errCode, message);
+}
+
+const CHAT_ARABIC_ERROR_MESSAGES: Record<string, string> = {
+  INVALID_SECTION: 'خدمة المحادثة غير مفعّلة في نسخة الخادم الخلفي المنشورة حالياً. يرجى تحديث نشر Google Apps Script.',
+  UNSUPPORTED_OP: 'عملية المحادثة غير مدعومة في نسخة الخادم الخلفي المنشورة حالياً. يرجى تحديث نشر Google Apps Script.',
+  UNAUTHORIZED: 'تعذّر التحقق من اتصال خادم المحادثة. يرجى المحاولة لاحقاً أو إبلاغ الصيدلية.',
+  FORBIDDEN: 'لا تملك صلاحية الوصول إلى هذه المحادثة.',
+  NOT_FOUND: 'لم يتم العثور على هذه المحادثة على الخادم.',
+  SHEET_NOT_FOUND: 'سجل المحادثات غير مهيأ بعد على الخادم الخلفي.',
+  CONFLICT: 'حدث تعارض في معرف المحادثة أو الرسالة. يرجى المحاولة مجدداً.',
+  LOCK_TIMEOUT: 'خادم المحادثات مشغول حالياً بطلبات أخرى. يرجى المحاولة بعد ثوانٍ.',
+  PAYLOAD_TOO_LARGE: 'حجم الرسالة أكبر من الحد المسموح به.',
+  INVALID_JSON: 'تعذّر قراءة بيانات الطلب المرسل إلى خدمة المحادثة.',
+  INVALID_REQUEST: 'بيانات طلب المحادثة غير مكتملة أو غير صالحة.',
+  UPSTREAM_AUTH_NOT_CONFIGURED: 'إعدادات اتصال خدمة المحادثة غير مكتملة على الخادم.',
+  UPSTREAM_TIMEOUT: 'استغرق الخادم وقتاً أطول من المعتاد للرد. يرجى المحاولة مجدداً.',
+  UPSTREAM_UNAVAILABLE: 'خدمة المحادثة غير متاحة مؤقتاً. يرجى المحاولة بعد قليل.',
+  UPSTREAM_HTTP_ERROR: 'أعاد الخادم الخلفي خطأً مؤقتاً أثناء معالجة المحادثة.',
+  UPSTREAM_INVALID_JSON: 'تلقينا استجابة غير صالحة من الخادم الخلفي للمحادثة.',
+  UPSTREAM_INVALID_RESPONSE: 'تلقينا استجابة غير مكتملة من الخادم الخلفي للمحادثة.',
+  INTERNAL_ERROR: 'حدث خطأ داخلي مؤقت أثناء حفظ المحادثة. يرجى المحاولة مجدداً.',
+};
+
+function mapChatUpstreamResponse(upstream: AppsScriptResponseBody): Response {
+  if (upstream.ok) {
+    return jsonResponse(upstream, 200, 'no-store');
+  }
+  const errCode = upstream.error?.code || 'UPSTREAM_ERROR';
+  const status = mapAppsScriptErrorStatus(errCode);
+  console.error('[worker-chat]', errCode);
+
+  if (errCode === 'VALIDATION_ERROR' && upstream.error?.message) {
+    const rawMsg = upstream.error.message;
+    // Preserve Arabic messages directly; localize common English Apps Script validation errors
+    const hasArabic = /[\u0600-\u06FF]/.test(rawMsg);
+    const localized = hasArabic
+      ? rawMsg
+      : rawMsg.toLowerCase().includes('phone')
+      ? 'رقم الهاتف المدخل غير صالح.'
+      : rawMsg.toLowerCase().includes('message')
+      ? 'نص الرسالة غير صالح أو يتجاوز الحد المسموح.'
+      : rawMsg.toLowerCase().includes('name')
+      ? 'الاسم المدخل غير صالح أو يتجاوز الطول المسموح.'
+      : 'يرجى التحقق من صحة البيانات المدخلة والمحاولة مجدداً.';
+    return errorResponse(status, errCode, localized);
+  }
+
+  const message =
+    CHAT_ARABIC_ERROR_MESSAGES[errCode] ||
+    'تعذّر إتمام عملية المحادثة في الوقت الحالي. يرجى المحاولة مجدداً.';
+  return errorResponse(status, errCode, message);
+}
+
+async function parseOptionalJsonBody(request: Request, maxBytes = MAX_ADMIN_REQUEST_BYTES): Promise<unknown> {
+  const declaredLen = request.headers.get('Content-Length');
+  if (declaredLen !== null) {
+    const parsedLen = Number(declaredLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'حجم الطلب أكبر من الحد المسموح به.');
+    }
+  }
+  const raw = await request.text();
+  if (!raw.trim()) {
+    return {};
+  }
+  if (new TextEncoder().encode(raw).byteLength > maxBytes) {
+    throw new WorkerProxyError(413, 'PAYLOAD_TOO_LARGE', 'حجم الطلب أكبر من الحد المسموح به.');
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new ValidationError('body', 'تنسيق بيانات الطلب غير صالح.');
+  }
 }
 
 async function handleAdminApiRequest(
@@ -931,19 +1009,19 @@ async function handleCustomerChatRequest(
   if (isWrite) {
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) {
-      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+      return errorResponse(403, 'CSRF_REJECTED', 'تم رفض الطلب لأسباب أمنية (مصدر غير مطابق).');
     }
   }
 
-  // POST /api/chat/conversations — create a new conversation + generate 256-bit random access token
+  // POST /api/chat/conversations — create a new anonymous or named conversation + generate 256-bit random access token
   if (pathname === '/api/chat/conversations') {
     if (method !== 'POST') {
-      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
     }
     if (isChatCreateRateLimited(request)) {
-      return errorResponse(429, 'RATE_LIMITED', 'Too many new conversations. Please wait a few minutes.');
+      return errorResponse(429, 'RATE_LIMITED', 'تم فتح عدد كبير من المحادثات مؤخراً. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.');
     }
-    const body = validateCreateChatConversationPayload(await parseRequestJsonBody(request, 16384));
+    const body = validateCreateChatConversationPayload(await parseOptionalJsonBody(request, 16384));
     const conversationId = generateConversationId();
     const accessToken = generateChatAccessToken();
     const accessTokenHash = await sha256Hex(accessToken);
@@ -964,7 +1042,7 @@ async function handleCustomerChatRequest(
       },
     });
     if (!upstream.ok) {
-      return mapAdminUpstreamResponse(upstream);
+      return mapChatUpstreamResponse(upstream);
     }
     recordChatCreateAttempt(request);
     return jsonResponse(
@@ -986,10 +1064,10 @@ async function handleCustomerChatRequest(
   // POST /api/chat/conversations/lookup — retrieve customer conversations matching supplied token(s)
   if (pathname === '/api/chat/conversations/lookup') {
     if (method !== 'POST') {
-      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
     }
     if (isChatReadRateLimited(request)) {
-      return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+      return errorResponse(429, 'RATE_LIMITED', 'عدد الطلبات مرتفع مؤقتاً. يرجى الانتظار قليلاً.');
     }
     recordChatReadAttempt(request);
     const items = validateChatLookupPayload(await parseRequestJsonBody(request, 32768));
@@ -1002,7 +1080,7 @@ async function handleCustomerChatRequest(
         accessTokenHash: await sha256Hex(entry.accessToken),
       })),
     );
-    return mapAdminUpstreamResponse(
+    return mapChatUpstreamResponse(
       await callAppsScriptPost(env, {
         section: 'chat',
         op: 'listCustomerConversations',
@@ -1014,10 +1092,10 @@ async function handleCustomerChatRequest(
   // POST /api/chat/conversations/recover — cross-device conversation recovery via secret recovery code
   if (pathname === '/api/chat/conversations/recover') {
     if (method !== 'POST') {
-      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
     }
     if (isChatRecoverRateLimited(request)) {
-      return errorResponse(429, 'RATE_LIMITED', 'Too many recovery attempts. Please wait a few minutes.');
+      return errorResponse(429, 'RATE_LIMITED', 'محاولات استعادة كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.');
     }
     recordChatRecoverAttempt(request);
     const { conversationId, accessToken } = parseChatRecoveryCode(await parseRequestJsonBody(request, 4096));
@@ -1031,9 +1109,9 @@ async function handleCustomerChatRequest(
       const code = upstream.error?.code;
       if (code === 'NOT_FOUND' || code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
         // Uniform error prevents probing which conversation IDs exist.
-        return errorResponse(403, 'INVALID_RECOVERY_CODE', 'Invalid conversation recovery code.');
+        return errorResponse(403, 'INVALID_RECOVERY_CODE', 'رمز الاستعادة غير صحيح أو غير مطابق لأي محادثة.');
       }
-      return mapAdminUpstreamResponse(upstream);
+      return mapChatUpstreamResponse(upstream);
     }
     return jsonResponse(
       {
@@ -1056,18 +1134,18 @@ async function handleCustomerChatRequest(
     const conversationId = requireSafeId(safeDecodeSegment(messagesMatch[1]), 'conversationId', 120);
     const rawToken = extractChatToken(request);
     if (!rawToken) {
-      return errorResponse(401, 'UNAUTHORIZED', 'Conversation access token is required.');
+      return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالمحادثة مطلوب.');
     }
     const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
     const accessTokenHash = await sha256Hex(accessToken);
 
     if (method === 'GET') {
       if (isChatReadRateLimited(request)) {
-        return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+        return errorResponse(429, 'RATE_LIMITED', 'عدد الطلبات مرتفع مؤقتاً. يرجى الانتظار قليلاً.');
       }
       recordChatReadAttempt(request);
       const { limit, before } = validateChatPagination(url);
-      return mapAdminUpstreamResponse(
+      return mapChatUpstreamResponse(
         await callAppsScriptPost(env, {
           section: 'chat',
           op: 'getCustomerMessages',
@@ -1077,7 +1155,7 @@ async function handleCustomerChatRequest(
     }
     if (method === 'POST') {
       if (isChatMessageRateLimited(request)) {
-        return errorResponse(429, 'RATE_LIMITED', 'Too many messages sent. Please wait a moment.');
+        return errorResponse(429, 'RATE_LIMITED', 'تم إرسال عدد كبير من الرسائل خلال وقت قصير. يرجى الانتظار لحظة.');
       }
       const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384));
       const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(env, {
@@ -1091,7 +1169,7 @@ async function handleCustomerChatRequest(
         },
       });
       if (!upstream.ok) {
-        return mapAdminUpstreamResponse(upstream);
+        return mapChatUpstreamResponse(upstream);
       }
       if (!upstream.data?.deduplicated) {
         recordChatMessageAttempt(request);
@@ -1099,27 +1177,27 @@ async function handleCustomerChatRequest(
       const status = upstream.data?.deduplicated ? 200 : 201;
       return jsonResponse(upstream, status, 'no-store');
     }
-    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
   }
 
   // POST /api/chat/conversations/:id/read
   const readMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/read$/);
   if (readMatch) {
     if (method !== 'POST' && method !== 'PATCH') {
-      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
     }
     if (isChatReadRateLimited(request)) {
-      return errorResponse(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+      return errorResponse(429, 'RATE_LIMITED', 'عدد الطلبات مرتفع مؤقتاً. يرجى الانتظار قليلاً.');
     }
     const conversationId = requireSafeId(safeDecodeSegment(readMatch[1]), 'conversationId', 120);
     const rawToken = extractChatToken(request);
     if (!rawToken) {
-      return errorResponse(401, 'UNAUTHORIZED', 'Conversation access token is required.');
+      return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالمحادثة مطلوب.');
     }
     const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
     const accessTokenHash = await sha256Hex(accessToken);
     recordChatReadAttempt(request);
-    return mapAdminUpstreamResponse(
+    return mapChatUpstreamResponse(
       await callAppsScriptPost(env, {
         section: 'chat',
         op: 'markCustomerRead',
@@ -1128,7 +1206,7 @@ async function handleCustomerChatRequest(
     );
   }
 
-  return errorResponse(404, 'NOT_FOUND', 'Chat API endpoint not found.');
+  return errorResponse(404, 'NOT_FOUND', 'مسار المحادثة المطلوب غير موجود.');
 }
 
 async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
@@ -1178,10 +1256,13 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       }
       if (err instanceof WorkerProxyError) {
         console.error('[worker-chat]', err.code);
-        return errorResponse(err.status, err.code, err.safeMessage);
+        const arMessage =
+          CHAT_ARABIC_ERROR_MESSAGES[err.code] ||
+          'تعذّر الاتصال بخدمة المحادثة حالياً. يرجى المحاولة مجدداً.';
+        return errorResponse(err.status, err.code, arMessage);
       }
       console.error('[worker-chat]', 'INTERNAL_ERROR');
-      return errorResponse(500, 'INTERNAL_ERROR', 'Unexpected error occurred.');
+      return errorResponse(500, 'INTERNAL_ERROR', 'حدث خطأ مؤقت أثناء معالجة المحادثة. يرجى المحاولة مجدداً.');
     }
   }
 

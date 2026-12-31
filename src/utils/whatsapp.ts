@@ -1,25 +1,30 @@
 import {DeliveryMethod, Locale} from '../types/pharmacy';
-import {formatCurrency} from './format';
 
 export interface WhatsAppOrderItem {
+  productId?: string;
   name: string;
   quantity: number;
   unitPrice: number;
-  lineTotal: number;
+  lineTotal?: number;
   promoLabel?: string;
 }
 
+/**
+ * Product-only WhatsApp order payload.
+ * Legacy optional fields are accepted solely for call-site compatibility and
+ * are intentionally ignored so personal/delivery details never enter WhatsApp messages.
+ */
 export interface WhatsAppOrderPayload {
-  pharmacyName: string;
+  pharmacyName?: string;
   items: WhatsAppOrderItem[];
-  originalSubtotal: number;
-  totalDiscount: number;
+  originalSubtotal?: number;
+  totalDiscount?: number;
   loyaltyDiscount?: number;
-  deliveryFee: number;
-  total: number;
-  deliveryMethod: DeliveryMethod;
-  customerName: string;
-  customerPhone: string;
+  deliveryFee?: number;
+  total?: number;
+  deliveryMethod?: DeliveryMethod;
+  customerName?: string;
+  customerPhone?: string;
   address?: string;
   notes?: string;
   currencyAr?: string;
@@ -36,13 +41,26 @@ export interface WhatsAppValidationResult {
   errorEn?: string;
 }
 
+const WHATSAPP_DIVIDER = '━━━━━━━━━━━━';
+const DEFAULT_PHARMACY_TITLE = 'صيدلية البسمة المركزية';
+
+function roundMoney(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function formatAmount(value: number): string {
+  const rounded = roundMoney(value);
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(2).replace(/\.?0+$/, '');
+}
+
 /**
  * Strips formatting characters (spaces, dashes, parens, Unicode bidi marks)
  * and normalizes a phone number into digits suitable for https://wa.me/<digits>.
  */
 export function normalizeInternationalPhone(raw: string | undefined | null): string {
   if (!raw) return '';
-  // Remove invisible bidi/control marks, whitespace, and punctuation; keep digits only.
   const stripped = String(raw).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
   if (!/^\d+$/.test(stripped)) {
     const digitsOnly = stripped.replace(/[^\d]/g, '');
@@ -63,7 +81,6 @@ export function validateWhatsAppNumber(raw: string | undefined | null): WhatsApp
     return {valid: true, normalized: '', isEmpty: true};
   }
 
-  // Reject letters or unexpected symbols.
   const cleanedForCharCheck = trimmed.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\s\-().+]/g, '');
   if (!/^\d+$/.test(cleanedForCharCheck)) {
     return {
@@ -127,7 +144,7 @@ export function buildOfficialWhatsAppUrl(rawNumber: string | undefined | null, m
 }
 
 /**
- * Validates customer phone input inside the Cart / Checkout WhatsApp form.
+ * Legacy helper kept for compatibility with other phone validation callers.
  */
 export function validateCustomerPhone(raw: string | undefined | null): boolean {
   const digits = normalizeInternationalPhone(raw);
@@ -135,98 +152,67 @@ export function validateCustomerPhone(raw: string | undefined | null): boolean {
 }
 
 /**
- * Generates a clean, properly formatted Arabic (or English) WhatsApp order message
- * that explicitly marks the order as pending pharmacy confirmation.
+ * Generates the exact products-only Arabic WhatsApp order message.
+ * Strictly omits personal data, delivery method/fee/address, notes, and any trailing text.
  */
 export function buildWhatsAppOrderMessage(payload: WhatsAppOrderPayload): string {
-  const locale = payload.locale ?? 'ar';
-  const isRtl = locale === 'ar';
-  const cur = (n: number) =>
-    formatCurrency(n, locale, payload.currencyAr || 'د.ل', payload.currencyEn || 'LYD');
+  const pharmacyTitle = payload.pharmacyName?.trim() || DEFAULT_PHARMACY_TITLE;
+  const currency = payload.currencyAr?.trim() || 'د.ل';
 
-  const lines: string[] = [];
+  // Aggregate duplicate entries safely (by productId if available, otherwise name + unitPrice)
+  const aggregated: Array<{name: string; quantity: number; unitPrice: number; subtotal: number}> = [];
+  const indexByKey = new Map<string, number>();
 
-  if (isRtl) {
-    lines.push(`مرحباً، أود تقديم طلب جديد من ${payload.pharmacyName}:`);
-    lines.push('');
-    lines.push('--- بيانات العميل ---');
-    lines.push(`الاسم: ${payload.customerName.trim()}`);
-    lines.push(`رقم الهاتف: ${payload.customerPhone.trim()}`);
-    lines.push(
-      `طريقة الاستلام: ${payload.deliveryMethod === 'pickup' ? 'استلام من الصيدلية' : 'توصيل إلى العنوان'}`,
-    );
-    if (payload.deliveryMethod === 'delivery' && payload.address?.trim()) {
-      lines.push(`عنوان التوصيل: ${payload.address.trim()}`);
+  for (const rawItem of payload.items || []) {
+    const qty = Number(rawItem.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const cleanName = String(rawItem.name || '').trim();
+    if (!cleanName) continue;
+
+    const unitPrice = roundMoney(Number(rawItem.unitPrice) || 0);
+    const key = rawItem.productId
+      ? `id:${rawItem.productId}`
+      : `name:${cleanName.toLowerCase()}::${unitPrice}`;
+
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const current = aggregated[existingIdx];
+      current.quantity += qty;
+      current.subtotal = roundMoney(current.unitPrice * current.quantity);
+    } else {
+      const computedSubtotal =
+        rawItem.lineTotal !== undefined && Number.isFinite(rawItem.lineTotal)
+          ? roundMoney(rawItem.lineTotal)
+          : roundMoney(unitPrice * qty);
+      indexByKey.set(key, aggregated.length);
+      aggregated.push({
+        name: cleanName,
+        quantity: qty,
+        unitPrice: qty > 0 ? roundMoney(computedSubtotal / qty) : unitPrice,
+        subtotal: computedSubtotal,
+      });
     }
-    lines.push('');
-    lines.push('--- المنتجات المطلوبة ---');
-    payload.items.forEach((item, idx) => {
-      lines.push(
-        `${idx + 1}. ${item.name} — الكمية: ${item.quantity} × ${cur(item.unitPrice)} = ${cur(item.lineTotal)}`,
-      );
-      if (item.promoLabel) {
-        lines.push(`   (عرض مطبق: ${item.promoLabel})`);
-      }
-    });
-    lines.push('');
-    lines.push('--- ملخص الحساب ---');
-    lines.push(`المجموع قبل الخصم: ${cur(payload.originalSubtotal)}`);
-    if (payload.totalDiscount > 0) {
-      lines.push(`إجمالي الخصومات: -${cur(payload.totalDiscount)}`);
-    }
-    if ((payload.loyaltyDiscount || 0) > 0) {
-      lines.push(`خصم نقاط الولاء: -${cur(payload.loyaltyDiscount || 0)}`);
-    }
-    lines.push(
-      `التوصيل: ${payload.deliveryFee === 0 ? 'مجاني' : cur(payload.deliveryFee)}`,
-    );
-    lines.push(`الإجمالي المطلوب: ${cur(payload.total)}`);
-    if (payload.notes?.trim()) {
-      lines.push('');
-      lines.push(`ملاحظات العميل: ${payload.notes.trim()}`);
-    }
-    lines.push('');
-    lines.push('تنبيه: هذا الطلب بانتظار تأكيد الصيدلية وتوفر المنتجات بعد استلام الرسالة.');
-  } else {
-    lines.push(`Hello, I would like to place an order with ${payload.pharmacyName}:`);
-    lines.push('');
-    lines.push('--- Customer Details ---');
-    lines.push(`Name: ${payload.customerName.trim()}`);
-    lines.push(`Phone: ${payload.customerPhone.trim()}`);
-    lines.push(
-      `Method: ${payload.deliveryMethod === 'pickup' ? 'Pharmacy Pickup' : 'Delivery'}`,
-    );
-    if (payload.deliveryMethod === 'delivery' && payload.address?.trim()) {
-      lines.push(`Address: ${payload.address.trim()}`);
-    }
-    lines.push('');
-    lines.push('--- Order Items ---');
-    payload.items.forEach((item, idx) => {
-      lines.push(
-        `${idx + 1}. ${item.name} — Qty: ${item.quantity} × ${cur(item.unitPrice)} = ${cur(item.lineTotal)}`,
-      );
-      if (item.promoLabel) {
-        lines.push(`   (Applied offer: ${item.promoLabel})`);
-      }
-    });
-    lines.push('');
-    lines.push('--- Totals ---');
-    lines.push(`Subtotal: ${cur(payload.originalSubtotal)}`);
-    if (payload.totalDiscount > 0) {
-      lines.push(`Discounts: -${cur(payload.totalDiscount)}`);
-    }
-    if ((payload.loyaltyDiscount || 0) > 0) {
-      lines.push(`Loyalty Discount: -${cur(payload.loyaltyDiscount || 0)}`);
-    }
-    lines.push(`Delivery: ${payload.deliveryFee === 0 ? 'Free' : cur(payload.deliveryFee)}`);
-    lines.push(`Estimated Total: ${cur(payload.total)}`);
-    if (payload.notes?.trim()) {
-      lines.push('');
-      lines.push(`Notes: ${payload.notes.trim()}`);
-    }
-    lines.push('');
-    lines.push('Note: This order is pending pharmacy confirmation after sending this message.');
   }
+
+  let productsTotal = 0;
+  const lines: string[] = [
+    `🟢 طلب منتجات – ${pharmacyTitle}`,
+    '',
+    '📦 المنتجات المطلوبة:',
+    '',
+  ];
+
+  aggregated.forEach((item, idx) => {
+    productsTotal = roundMoney(productsTotal + item.subtotal);
+    lines.push(`${idx + 1}. ${item.name}`);
+    lines.push(`   الكمية: ${formatAmount(item.quantity)}`);
+    lines.push(`   سعر الوحدة: ${formatAmount(item.unitPrice)}`);
+    lines.push(`   الإجمالي: ${formatAmount(item.subtotal)}`);
+    lines.push('');
+  });
+
+  lines.push(WHATSAPP_DIVIDER);
+  lines.push(`💰 إجمالي المنتجات: ${formatAmount(productsTotal)} ${currency}`);
 
   return lines.join('\n');
 }

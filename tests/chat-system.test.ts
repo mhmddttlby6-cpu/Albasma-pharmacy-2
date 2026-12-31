@@ -378,18 +378,18 @@ describe('Customer–Pharmacist Chat — Schema & Apps Script Safeguards', () =>
   });
 
   it('validates chat payloads, pagination, statuses, and recovery codes strictly', () => {
-    const valid = validateCreateChatConversationPayload({
+    const anon = validateCreateChatConversationPayload({});
+    assert.equal(anon.customerName, 'زائر الصيدلية');
+    assert.equal(anon.customerPhone, '');
+
+    const named = validateCreateChatConversationPayload({
       customerName: 'سالم محمد',
       customerPhone: '091 234 5678',
       initialMessage: 'مرحباً أحتاج استشارة',
       clientMessageId: 'cmsg-001',
     });
-    assert.equal(valid.customerName, 'سالم محمد');
+    assert.equal(named.customerName, 'سالم محمد');
 
-    assert.throws(
-      () => validateCreateChatConversationPayload({customerName: 'أ', customerPhone: '0912345678'}),
-      ValidationError,
-    );
     assert.throws(
       () => validateCreateChatConversationPayload({customerName: 'سالم', customerPhone: 'abc'}),
       ValidationError,
@@ -678,4 +678,96 @@ describe('Customer–Pharmacist Chat — End-to-End Worker Flow & Security', () 
     );
     assert.equal(limitedRecover.status, 429);
   });
+
+  it('allows anonymous conversation creation without name or phone and stores only token hash', async () => {
+    mockHandle = installMockAppsScriptFetch();
+    const env = makeTestEnv();
+
+    const anonRes = await worker.fetch(
+      makeReq('/api/chat/conversations', {
+        method: 'POST',
+        ip: '192.0.2.99',
+        body: {},
+      }),
+      env,
+    );
+    assert.equal(anonRes.status, 201);
+    const anonJson = (await anonRes.json()) as {
+      ok: boolean;
+      data: {
+        conversation: MockConvRow;
+        accessToken: string;
+        recoveryCode: string;
+      };
+    };
+    assert.equal(anonJson.ok, true);
+    assert.equal(anonJson.data.conversation.customerName, 'زائر الصيدلية');
+    assert.equal(anonJson.data.conversation.customerPhone, '');
+    assert.ok(anonJson.data.accessToken.length >= 32);
+
+    const stored = mockHandle.conversations.get(anonJson.data.conversation.conversationId)!;
+    assert.equal(stored.accessTokenHash, await sha256Hex(anonJson.data.accessToken));
+    assert.equal(
+      mockHandle.capturedUpstreamBodies.some((b) => b.includes(anonJson.data.accessToken)),
+      false,
+    );
+
+    // Also allow completely empty HTTP body
+    const emptyBodyRes = await worker.fetch(
+      new Request(`${TEST_ORIGIN}/api/chat/conversations`, {
+        method: 'POST',
+        headers: {'CF-Connecting-IP': '192.0.2.99', Origin: TEST_ORIGIN},
+      }),
+      env,
+    );
+    assert.equal(emptyBodyRes.status, 201);
+  });
+
+  it('returns meaningful Arabic errors instead of generic English masking when upstream fails', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      const env = makeTestEnv();
+      const cases = [
+        {code: 'INVALID_SECTION', expectedStatus: 400, mustInclude: 'Google Apps Script'},
+        {code: 'UNSUPPORTED_OP', expectedStatus: 400, mustInclude: 'غير مدعومة'},
+        {code: 'UNAUTHORIZED', expectedStatus: 401, mustInclude: 'تعذّر التحقق'},
+        {code: 'LOCK_TIMEOUT', expectedStatus: 503, mustInclude: 'مشغول'},
+        {code: 'INTERNAL_ERROR', expectedStatus: 502, mustInclude: 'خطأ داخلي'},
+      ];
+
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i];
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify({ok: false, error: {code: c.code, message: 'Raw upstream message'}}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          })) as typeof fetch;
+
+        const res = await worker.fetch(
+          makeReq('/api/chat/conversations', {
+            method: 'POST',
+            ip: `203.0.113.${20 + i}`,
+            body: {},
+          }),
+          env,
+        );
+        assert.equal(res.status, c.expectedStatus, `Unexpected status for ${c.code}`);
+        const json = (await res.json()) as {ok: boolean; error: {code: string; message: string}};
+        assert.equal(json.ok, false);
+        assert.equal(json.error.code, c.code);
+        assert.ok(
+          !json.error.message.includes('Unable to complete the requested operation.'),
+          `Error ${c.code} must not return generic masked message`,
+        );
+        assert.ok(
+          json.error.message.includes(c.mustInclude),
+          `Expected "${c.mustInclude}" in "${json.error.message}"`,
+        );
+        assert.equal(json.error.message.includes(TEST_SHARED_KEY), false);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
+

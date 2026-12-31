@@ -443,7 +443,7 @@ export function AdminChat() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-bold text-[#1E3140] truncate">
-                        {conv.customerName}
+                        {conv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {conv.unreadForAdmin > 0 && (
@@ -456,8 +456,11 @@ export function AdminChat() {
                         </span>
                       </div>
                     </div>
-                    <p dir="ltr" className="text-[11px] text-[#6C808F] text-end tabular-nums">
-                      {conv.customerPhone}
+                    <p
+                      dir={conv.customerPhone ? 'ltr' : undefined}
+                      className={`text-[11px] text-[#6C808F] ${conv.customerPhone ? 'text-end tabular-nums' : ''}`}
+                    >
+                      {conv.customerPhone || (isRtl ? 'محادثة مجهولة (بدون رقم هاتف)' : 'Anonymous (no phone)')}
                     </p>
                     <p className="text-xs text-[#354B5C] truncate">
                       {conv.lastMessagePreview || (isRtl ? 'لا توجد رسائل بعد.' : 'No messages yet.')}
@@ -500,10 +503,13 @@ export function AdminChat() {
                     </button>
                     <div className="min-w-0">
                       <h2 className="text-sm font-extrabold text-[#1E3140] truncate">
-                        {activeConv.customerName}
+                        {activeConv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
                       </h2>
-                      <p dir="ltr" className="text-xs text-[#6C808F] text-end tabular-nums">
-                        {activeConv.customerPhone}
+                      <p
+                        dir={activeConv.customerPhone ? 'ltr' : undefined}
+                        className={`text-xs text-[#6C808F] ${activeConv.customerPhone ? 'text-end tabular-nums' : ''}`}
+                      >
+                        {activeConv.customerPhone || (isRtl ? 'محادثة مجهولة (بدون رقم هاتف)' : 'Anonymous (no phone)')}
                       </p>
                     </div>
                   </div>

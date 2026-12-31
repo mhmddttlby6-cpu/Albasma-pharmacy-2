@@ -69,20 +69,26 @@ function formatUtcTime(iso: string, locale: 'ar' | 'en'): string {
 }
 
 export function ChatPage() {
-  const {locale, settings, customerProfile, notify} = usePharmacy();
+  const {locale, settings, notify} = usePharmacy();
   const isRtl = locale === 'ar';
 
-  const [sessions, setSessions] = useState<ChatSessionPointer[]>(() =>
-    loadSavedChatSessions(),
-  );
+  const initialSessionsRef = useRef<ChatSessionPointer[] | null>(null);
+  if (initialSessionsRef.current === null) {
+    initialSessionsRef.current = loadSavedChatSessions();
+  }
+  const initialSessions = initialSessionsRef.current;
+
+  const [sessions, setSessions] = useState<ChatSessionPointer[]>(initialSessions);
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
 
   const [view, setView] = useState<'list' | 'new' | 'recover' | 'thread'>(() =>
-    loadSavedChatSessions().length > 0 ? 'list' : 'new',
+    initialSessions.length > 0 ? 'thread' : 'new',
   );
-  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [activeConvId, setActiveConvId] = useState<string | null>(() =>
+    initialSessions.length > 0 ? initialSessions[0].conversationId : null,
+  );
   const [activeConv, setActiveConv] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -91,19 +97,13 @@ export function ChatPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
 
-  // New conversation form
-  const [name, setName] = useState(
-    customerProfile.loggedIn && customerProfile.name !== 'عميل تجريبي'
-      ? customerProfile.name
-      : '',
-  );
-  const [phone, setPhone] = useState(customerProfile.phone || '');
+  // Instant anonymous conversation creation state (no personal data required)
   const [initialMessage, setInitialMessage] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createClientMsgIdRef = useRef<string>(generateClientMessageId());
 
-  // Recovery form
+  // Optional recovery form (for returning from another device)
   const [recoveryInput, setRecoveryInput] = useState('');
   const [recovering, setRecovering] = useState(false);
   const [recoverError, setRecoverError] = useState<string | null>(null);
@@ -123,6 +123,7 @@ export function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastUnreadRef = useRef<Record<string, number>>({});
   const pollFailuresRef = useRef(0);
+  const initialLoadDoneRef = useRef(false);
 
   const activeSession = activeConvId
     ? sessions.find((s) => s.conversationId === activeConvId) || null
@@ -160,12 +161,6 @@ export function ChatPage() {
     },
     [sessions, isRtl],
   );
-
-  useEffect(() => {
-    void refreshConversationList(sessions);
-    // Only on initial mount or when session count changes explicitly via actions
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const loadMessages = useCallback(
     async (
@@ -221,7 +216,6 @@ export function ChatPage() {
           setNextBefore(page.nextBefore);
         } else {
           setMessages((prev) => {
-            // Preserve already-loaded older messages when polling latest page
             const incomingIds = new Set(page.messages.map((m) => m.messageId));
             const keptOlder = prev.filter((m) => !incomingIds.has(m.messageId));
             const merged = [...keptOlder, ...page.messages];
@@ -238,7 +232,6 @@ export function ChatPage() {
           }
         }
 
-        // Automatically mark pharmacist replies as read when customer is viewing thread
         if (
           page.conversation.unreadForCustomer > 0 &&
           document.visibilityState === 'visible'
@@ -265,6 +258,17 @@ export function ChatPage() {
     },
     [isRtl],
   );
+
+  // Immediately resume the latest saved conversation on this device
+  useEffect(() => {
+    if (initialLoadDoneRef.current) return;
+    initialLoadDoneRef.current = true;
+    if (initialSessions.length > 0) {
+      const latest = initialSessions[0];
+      void loadMessages(latest.conversationId, latest.accessToken);
+      void refreshConversationList(initialSessions);
+    }
+  }, [initialSessions, loadMessages, refreshConversationList]);
 
   // Periodic polling while viewing a conversation (pauses when tab is hidden)
   useEffect(() => {
@@ -317,36 +321,23 @@ export function ChatPage() {
     void loadMessages(convId, sess.accessToken);
   };
 
-  const handleCreateConversation = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // One-tap anonymous conversation start (zero name/phone/login required)
+  const handleStartAnonymousChat = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (creating) return;
     setCreateError(null);
-    if (name.trim().length < 2) {
-      setCreateError(
-        isRtl ? 'يرجى إدخال الاسم الكامل (حرفان على الأقل).' : 'Please enter your name.',
-      );
-      return;
-    }
-    if (phone.trim().length < 6) {
-      setCreateError(
-        isRtl ? 'يرجى إدخال رقم هاتف صحيح.' : 'Please enter a valid phone number.',
-      );
-      return;
-    }
     setCreating(true);
     try {
+      const trimmedInitial = initialMessage.trim();
       const res = await createCustomerConversation({
-        customerName: name.trim(),
-        customerPhone: phone.trim(),
-        initialMessage: initialMessage.trim() || undefined,
-        clientMessageId: initialMessage.trim()
-          ? createClientMsgIdRef.current
-          : undefined,
+        initialMessage: trimmedInitial || undefined,
+        clientMessageId: trimmedInitial ? createClientMsgIdRef.current : undefined,
       });
       createClientMsgIdRef.current = generateClientMessageId();
       const updated = saveChatSessionPointer({
         conversationId: res.conversation.conversationId,
         accessToken: res.accessToken,
-        customerName: res.conversation.customerName,
+        customerName: res.conversation.customerName || 'زائر الصيدلية',
         savedAt: new Date().toISOString(),
       });
       setSessions(updated);
@@ -362,11 +353,13 @@ export function ChatPage() {
       setInitialMessage('');
       setHasMore(false);
       setNextBefore(null);
+      setSendError(null);
+      setThreadError(null);
       setView('thread');
       notify(
         isRtl
-          ? 'تم بدء المحادثة وحفظها بأمان. احتفظ برمز الاستعادة للوصول إليها من أي جهاز.'
-          : 'Conversation started safely. Save your recovery code for cross-device access.',
+          ? 'تم فتح المحادثة مباشرة بدون بيانات شخصية. يمكنك الكتابة الآن.'
+          : 'Anonymous chat started. You can message the pharmacist now.',
         'success',
       );
     } catch (err) {
@@ -374,7 +367,7 @@ export function ChatPage() {
         err instanceof Error
           ? err.message
           : isRtl
-          ? 'تعذّر بدء المحادثة الآن.'
+          ? 'تعذّر بدء المحادثة الآن. يرجى المحاولة مجدداً.'
           : 'Unable to start conversation.',
       );
     } finally {
@@ -389,7 +382,7 @@ export function ChatPage() {
     if (!trimmed.includes('.')) {
       setRecoverError(
         isRtl
-          ? 'صيغة رمز الاستعادة غير صحيحة. يجب أن يبدأ بمعرف المحادثة متبوعاً بنقطة والرمز السري.'
+          ? 'صيغة رمز الاستعادة غير صحيحة. يجب أن يبدأ بمعرف المحادثة متبوعاً بنقطة ثم الرمز السري.'
           : 'Invalid recovery code format.',
       );
       return;
@@ -400,7 +393,7 @@ export function ChatPage() {
       const updated = saveChatSessionPointer({
         conversationId: res.conversation.conversationId,
         accessToken: res.accessToken,
-        customerName: res.conversation.customerName,
+        customerName: res.conversation.customerName || 'زائر الصيدلية',
         savedAt: new Date().toISOString(),
       });
       setSessions(updated);
@@ -448,7 +441,6 @@ export function ChatPage() {
           clientMessageId: pendingClientMsgIdRef.current,
         },
       );
-      // Only rotate idempotency key after server accepts the message.
       pendingClientMsgIdRef.current = generateClientMessageId();
       setDraft('');
       setActiveConv(res.conversation);
@@ -488,7 +480,7 @@ export function ChatPage() {
       setCopiedCode(true);
       notify(
         isRtl
-          ? 'تم نسخ رمز الاستعادة السري. احفظه في مكان آمن.'
+          ? 'تم نسخ رمز الاستعادة السري. احفظه إن أردت متابعة المحادثة من جهاز آخر.'
           : 'Secret recovery code copied.',
         'success',
       );
@@ -517,10 +509,17 @@ export function ChatPage() {
     setSessions(next);
     setConversations((prev) => prev.filter((c) => c.conversationId !== convId));
     if (activeConvId === convId) {
-      setActiveConvId(null);
-      setActiveConv(null);
-      setMessages([]);
-      setView(next.length > 0 ? 'list' : 'new');
+      if (next.length > 0) {
+        setActiveConvId(next[0].conversationId);
+        setActiveConv(null);
+        setMessages([]);
+        setView('list');
+      } else {
+        setActiveConvId(null);
+        setActiveConv(null);
+        setMessages([]);
+        setView('new');
+      }
     }
   };
 
@@ -540,8 +539,8 @@ export function ChatPage() {
             </h1>
             <p className="text-xs text-[#6C808F]">
               {isRtl
-                ? `جميع الرسائل محفوظة في ${settings.nameAr} ويمكنك المتابعة حتى عند عدم اتصال الصيدلي.`
-                : `Messages are stored persistently with ${settings.nameEn}, even when the pharmacist is offline.`}
+                ? `تواصل مباشر وفوري مع صيادلة ${settings.nameAr} بدون الحاجة لاسم أو رقم هاتف.`
+                : `Instant anonymous chat with ${settings.nameEn} pharmacists — no personal info required.`}
             </p>
           </div>
         </div>
@@ -573,25 +572,35 @@ export function ChatPage() {
               </span>
             </button>
           )}
-          {view !== 'new' && (
-            <button
-              type="button"
-              onClick={() => {
-                setCreateError(null);
-                setView('new');
-              }}
-              className="min-h-[42px] px-3.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-xs font-bold inline-flex items-center gap-1.5 btn-press"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isRtl ? 'محادثة جديدة' : 'New Chat'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => {
+              setCreateError(null);
+              void handleStartAnonymousChat();
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 btn-press"
+          >
+            {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+            <span>{isRtl ? 'محادثة جديدة' : 'New Chat'}</span>
+          </button>
         </div>
       </div>
 
       {/* Mode Switch Tabs */}
       {view !== 'thread' && (
         <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => setView('new')}
+            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
+              view === 'new'
+                ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                : 'bg-white text-[#354B5C] border-[#DCE7EE]'
+            }`}
+          >
+            {isRtl ? 'بدء محادثة' : 'Start Chat'}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -608,17 +617,6 @@ export function ChatPage() {
           </button>
           <button
             type="button"
-            onClick={() => setView('new')}
-            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
-              view === 'new'
-                ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
-                : 'bg-white text-[#354B5C] border-[#DCE7EE]'
-            }`}
-          >
-            {isRtl ? 'بدء محادثة' : 'Start Chat'}
-          </button>
-          <button
-            type="button"
             onClick={() => setView('recover')}
             className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors inline-flex items-center justify-center gap-1 ${
               view === 'recover'
@@ -627,9 +625,98 @@ export function ChatPage() {
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'استعادة محادثة' : 'Recover'}</span>
+            <span>{isRtl ? 'استعادة برمز' : 'Recover'}</span>
           </button>
         </div>
+      )}
+
+      {/* VIEW: Instant Anonymous Start (ZERO personal info required) */}
+      {view === 'new' && (
+        <form
+          onSubmit={(e) => void handleStartAnonymousChat(e)}
+          className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#EDF5F9] text-[#284B63] text-xs leading-relaxed">
+            <ShieldCheck className="w-4 h-4 text-[#1D6F8A] shrink-0 mt-0.5" />
+            <span>
+              {isRtl
+                ? 'محادثة فورية ومجهولة الهوية: لا نطلب اسمك أو رقم هاتفك أو تسجيل الدخول. يتم إنشاء رمز أمان مشفّر خاص بجهازك للعودة إلى محادثتك في أي وقت.'
+                : 'Instant anonymous chat: no name, phone number, or login required. A secret token stays on your device so you can return anytime.'}
+            </span>
+          </div>
+
+          <div className="text-center space-y-2 py-2">
+            <p className="text-sm font-bold text-[#1E3140]">
+              {isRtl
+                ? 'اضغط للبدء فوراً أو اكتب استفسارك الأول اختيارياً'
+                : 'Tap to start immediately or type your first question below'}
+            </p>
+            <p className="text-xs text-[#6C808F]">
+              {isRtl
+                ? 'هذه المحادثة مخصصة للاستشارات الطبية والدوائية فقط. لطلب المنتجات استخدم زر «اطلب عبر واتساب» في السلة.'
+                : 'For pharmacy consultations only. Please use WhatsApp ordering in your cart to order products.'}
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
+              {isRtl ? 'رسالتك الأولى للصيدلي (اختياري)' : 'First message (optional)'}
+            </label>
+            <textarea
+              rows={3}
+              maxLength={2000}
+              value={initialMessage}
+              onChange={(e) => setInitialMessage(e.target.value)}
+              placeholder={
+                isRtl
+                  ? 'اكتب استفسارك حول الدواء أو الجرعة أو البديل المتاح...'
+                  : 'Ask about a medicine, dosage, or product...'
+              }
+              className="w-full px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm resize-none"
+            />
+          </div>
+
+          {createError && (
+            <div className="p-3.5 rounded-xl bg-[#FBEFF1] border border-[#F2CFD5] text-[#9E424F] text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+              <span className="leading-relaxed">{createError}</span>
+              <button
+                type="button"
+                onClick={() => void handleStartAnonymousChat()}
+                className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E6BAC2] text-[#9E424F] font-bold shrink-0"
+              >
+                {isRtl ? 'إعادة المحاولة' : 'Retry'}
+              </button>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={creating}
+            className="btn-press w-full min-h-[50px] rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+          >
+            {creating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{isRtl ? 'جاري فتح المحادثة...' : 'Starting chat...'}</span>
+              </>
+            ) : (
+              <>
+                <MessageCircle className="w-4 h-4" />
+                <span>{isRtl ? 'بدء المحادثة مع الصيدلي' : 'Start Chat with Pharmacist'}</span>
+              </>
+            )}
+          </button>
+
+          {sessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openConversation(sessions[0].conversationId)}
+              className="w-full min-h-[44px] rounded-xl bg-[#F0F5F9] hover:bg-[#E4EDF4] text-[#1D6F8A] text-xs font-bold"
+            >
+              {isRtl ? 'العودة إلى آخر محادثة على هذا الجهاز' : 'Return to latest conversation'}
+            </button>
+          )}
+        </form>
       )}
 
       {/* VIEW: List saved conversations */}
@@ -661,9 +748,18 @@ export function ChatPage() {
               <MessageCircle className="w-10 h-10 text-[#9FB4C2] mx-auto" />
               <p className="text-sm text-[#6C808F]">
                 {isRtl
-                  ? 'لا توجد محادثات على هذا الجهاز بعد. ابدأ محادثة جديدة أو استخدم رمز الاستعادة.'
+                  ? 'لا توجد محادثات على هذا الجهاز بعد. اضغط «بدء المحادثة مع الصيدلي» لفتح محادثة فورية.'
                   : 'No conversations on this device yet.'}
               </p>
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => void handleStartAnonymousChat()}
+                className="min-h-[44px] px-5 rounded-xl bg-[#1D6F8A] text-white text-xs font-bold inline-flex items-center gap-2"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{isRtl ? 'بدء المحادثة مع الصيدلي' : 'Start Chat'}</span>
+              </button>
             </div>
           ) : loadingList && conversations.length === 0 ? (
             <div className="py-10 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
@@ -690,7 +786,7 @@ export function ChatPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-bold text-[#1E3140] truncate">
-                        {conv.customerName}
+                        {conv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {conv.unreadForCustomer > 0 && (
@@ -720,98 +816,7 @@ export function ChatPage() {
         </div>
       )}
 
-      {/* VIEW: Start New Conversation */}
-      {view === 'new' && (
-        <form
-          onSubmit={(e) => void handleCreateConversation(e)}
-          className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#EDF5F9] text-[#284B63] text-xs leading-relaxed">
-            <ShieldCheck className="w-4 h-4 text-[#1D6F8A] shrink-0 mt-0.5" />
-            <span>
-              {isRtl
-                ? 'خصوصية وأمان: عند بدء المحادثة يتم إنشاء رمز وصول سري فريد يُحفظ مشفّراً على الخادم. لا يمكن لأي شخص آخر الوصول إلى محادثتك باستخدام رقم الهاتف وحده.'
-                : 'Privacy: A unique secret access token is generated for your conversation and stored hashed on the server. Nobody can access your chat using your phone number alone.'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
-                {isRtl ? 'الاسم الكامل *' : 'Full Name *'}
-              </label>
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={80}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={isRtl ? 'مثال: أحمد علي' : 'Your name'}
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
-                {isRtl ? 'رقم الهاتف *' : 'Phone Number *'}
-              </label>
-              <input
-                type="tel"
-                dir="ltr"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="091 000 0000"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm text-end"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
-              {isRtl ? 'رسالتك الأولى للصيدلي' : 'First message to pharmacist'}
-            </label>
-            <textarea
-              rows={3}
-              maxLength={2000}
-              value={initialMessage}
-              onChange={(e) => setInitialMessage(e.target.value)}
-              placeholder={
-                isRtl
-                  ? 'اكتب استفسارك حول الدواء أو المنتج أو الجرعة...'
-                  : 'Ask about a medicine, dosage, or product...'
-              }
-              className="w-full px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm resize-none"
-            />
-          </div>
-
-          {createError && (
-            <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
-              {createError}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={creating}
-            className="btn-press w-full min-h-[48px] rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
-          >
-            {creating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isRtl ? 'جاري فتح المحادثة...' : 'Starting...'}</span>
-              </>
-            ) : (
-              <>
-                <Send className="w-4 h-4" />
-                <span>{isRtl ? 'بدء المحادثة مع الصيدلي' : 'Start Conversation'}</span>
-              </>
-            )}
-          </button>
-        </form>
-      )}
-
-      {/* VIEW: Cross-device recovery */}
+      {/* VIEW: Optional Cross-device recovery */}
       {view === 'recover' && (
         <form
           onSubmit={(e) => void handleRecoverConversation(e)}
@@ -819,12 +824,12 @@ export function ChatPage() {
         >
           <div className="space-y-1">
             <h2 className="text-base font-extrabold text-[#1E3140]">
-              {isRtl ? 'استعادة محادثة من جهاز آخر' : 'Recover Conversation'}
+              {isRtl ? 'استعادة محادثة سابقة برمز الاستعادة (اختياري)' : 'Recover Conversation'}
             </h2>
             <p className="text-xs text-[#6C808F] leading-relaxed">
               {isRtl
-                ? 'أدخل رمز الاستعادة السري الخاص بمحادثتك (يظهر داخل المحادثة بصيغة معرف.رمز). لا تُقبل أرقام الهواتف وحدها لحماية خصوصيتك.'
-                : 'Paste your private conversation recovery code to continue from another device. Phone numbers alone cannot unlock conversations.'}
+                ? 'إذا كنت قد نسخت رمز الاستعادة السري من جهاز آخر، الصقه هنا لمتابعة المحادثة بأمان. لا تُستخدم أرقام الهواتف للمصادقة.'
+                : 'Paste your private conversation recovery code to continue from another device. Phone numbers are never used for access.'}
             </p>
           </div>
 
@@ -877,14 +882,16 @@ export function ChatPage() {
                   void refreshConversationList();
                 }}
                 className="min-h-[42px] min-w-[42px] rounded-xl bg-[#F0F5F9] text-[#1E3140] inline-flex items-center justify-center btn-press"
-                aria-label={isRtl ? 'رجوع' : 'Back'}
+                aria-label={isRtl ? 'رجوع للمحادثات' : 'Back'}
               >
                 <ArrowRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
               </button>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm font-extrabold text-[#1E3140] truncate">
-                    {activeConv?.customerName || activeSession.customerName || (isRtl ? 'محادثة الصيدلي' : 'Chat')}
+                    {activeConv?.customerName ||
+                      activeSession.customerName ||
+                      (isRtl ? 'زائر الصيدلية' : 'Pharmacy Chat')}
                   </h2>
                   {statusMeta && (
                     <span
@@ -971,8 +978,15 @@ export function ChatPage() {
             )}
 
             {threadError && (
-              <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
-                {threadError}
+              <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                <span>{threadError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadMessages(activeConvId, activeSession.accessToken)}
+                  className="min-h-[34px] px-3 rounded-lg bg-white border border-[#E6BAC2] text-[#9E424F] font-bold"
+                >
+                  {isRtl ? 'إعادة المحاولة' : 'Retry'}
+                </button>
               </div>
             )}
 
@@ -984,8 +998,8 @@ export function ChatPage() {
             ) : messages.length === 0 ? (
               <p className="text-center text-xs text-[#6C808F] py-10">
                 {isRtl
-                  ? 'لا توجد رسائل بعد. اكتب سؤالك بالأسفل وسيرد عليك الصيدلي.'
-                  : 'No messages yet. Write your question below.'}
+                  ? 'المحادثة جاهزة. اكتب سؤالك بالأسفل وسيرد عليك الصيدلي قريباً.'
+                  : 'Chat ready. Write your question below.'}
               </p>
             ) : (
               messages.map((msg) => {

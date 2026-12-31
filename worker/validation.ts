@@ -1418,10 +1418,17 @@ export function validateCreateChatConversationPayload(input: unknown): {
   clientMessageId?: string;
 } {
   const obj = asRecord(input);
-  const customerName = sanitizeChatString(obj.customerName, 'customerName', 2, MAX_CHAT_NAME_CHARS);
-  const rawPhone = sanitizeChatString(obj.customerPhone, 'customerPhone', 6, 25);
-  if (!CHAT_PHONE_REGEX.test(rawPhone)) {
-    throw new ValidationError('customerPhone', 'Please enter a valid phone number.');
+  let customerName = 'زائر الصيدلية';
+  if (obj.customerName !== undefined && obj.customerName !== null && String(obj.customerName).trim() !== '') {
+    customerName = sanitizeChatString(obj.customerName, 'customerName', 1, MAX_CHAT_NAME_CHARS);
+  }
+
+  let rawPhone = '';
+  if (obj.customerPhone !== undefined && obj.customerPhone !== null && String(obj.customerPhone).trim() !== '') {
+    rawPhone = sanitizeChatString(obj.customerPhone, 'customerPhone', 6, 25);
+    if (!CHAT_PHONE_REGEX.test(rawPhone)) {
+      throw new ValidationError('customerPhone', 'رقم الهاتف المدخل غير صالح.');
+    }
   }
 
   let initialMessage = '';

@@ -148,11 +148,11 @@ async function customerChatFetch<T>(
 /* ---------------- Customer Chat API ---------------- */
 
 export async function createCustomerConversation(input: {
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
   initialMessage?: string;
   clientMessageId?: string;
-}): Promise<{
+} = {}): Promise<{
   conversation: ChatConversation;
   initialMessage: ChatMessage | null;
   accessToken: string;

@@ -351,10 +351,9 @@ describe('Storefront Upgrade — Copy & Honesty Guardrails', () => {
     assert.deepEqual(violations, []);
   });
 
-  it('ensures PharmacistContactBar uses real WhatsApp and does not implement fake local chat', () => {
+  it('ensures PharmacistContactBar routes directly to persistent /chat and does not implement fake local chat', () => {
     const src = fs.readFileSync(path.resolve('src/components/PharmacistContactBar.tsx'), 'utf8');
-    assert.ok(src.includes('buildOfficialWhatsAppUrl'));
-    assert.ok(src.includes('getEffectiveWhatsAppNumber'));
+    assert.ok(src.includes("navigateCustomer('chat')"));
     assert.ok(!src.includes('localStorage'));
   });
 });

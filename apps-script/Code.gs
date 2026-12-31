@@ -2910,8 +2910,8 @@ function formatConversationPublic_(row) {
   if (!CHAT_VALID_STATUSES[status]) status = 'pending';
   return {
     conversationId: String(row.conversationId || '').trim(),
-    customerName: stripFormulaPrefix_(row.customerName),
-    customerPhone: stripFormulaPrefix_(row.customerPhone),
+    customerName: stripFormulaPrefix_(row.customerName).trim() || 'زائر الصيدلية',
+    customerPhone: stripFormulaPrefix_(row.customerPhone).trim(),
     status: status,
     createdAt: String(row.createdAt || ''),
     updatedAt: String(row.updatedAt || ''),
@@ -2997,8 +2997,14 @@ function createChatConversation_(ss, payload) {
   var msgSheet = ensureChatSheet_(ss, SHEET_NAMES.MESSAGES_STORE, MESSAGES_STORE_HEADERS);
 
   var conversationId = requireSafeIdentifier_(payload.conversationId, 'conversationId', 120);
-  var customerName = sanitizeChatText_(payload.customerName, 'customerName', CHAT_MAX_NAME_LENGTH, 2);
-  var customerPhone = sanitizeChatText_(payload.customerPhone, 'customerPhone', CHAT_MAX_PHONE_LENGTH, 6);
+  var rawName = payload.customerName === undefined || payload.customerName === null ? '' : String(payload.customerName).trim();
+  var customerName = rawName
+    ? sanitizeChatText_(rawName, 'customerName', CHAT_MAX_NAME_LENGTH, 1)
+    : 'زائر الصيدلية';
+  var rawPhone = payload.customerPhone === undefined || payload.customerPhone === null ? '' : String(payload.customerPhone).trim();
+  var customerPhone = rawPhone
+    ? sanitizeChatText_(rawPhone, 'customerPhone', CHAT_MAX_PHONE_LENGTH, 6)
+    : '';
   var accessTokenHash = requireTokenHash_(payload.accessTokenHash);
 
   var existing = findConversationRow_(convSheet, conversationId);
