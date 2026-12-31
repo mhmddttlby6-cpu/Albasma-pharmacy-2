@@ -6,13 +6,25 @@ import {
   Check,
   CheckCheck,
   Loader2,
+  MapPin,
   MessageCircle,
+  Package,
   RefreshCw,
   Search,
   Send,
+  ShoppingBag,
+  Tag,
+  Users,
+  X,
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {
+  ChatAttachmentCard,
+  ChatAttachmentPickerModal,
+  ChatWhatsAppActionButton,
+} from '../../components/ChatMessageCard';
+import {
+  fetchAdminChatCustomers,
   fetchAdminChatInbox,
   fetchAdminChatMessages,
   generateClientMessageId,
@@ -23,16 +35,45 @@ import {
   showBrowserChatNotification,
   updateAdminConversationStatus,
 } from '../../services/chatApi';
+import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 import type {
+  AdminChatCustomer,
+  ChatAttachmentRef,
   ChatConversation,
   ChatConversationStatus,
   ChatMessage,
+  ChatWhatsAppActionInput,
+  ChatWhatsAppActionPurpose,
 } from '../../types/pharmacy';
 
 const STATUS_BADGE: Record<ChatConversationStatus, {ar: string; en: string; cls: string}> = {
   pending: {ar: 'بانتظار الرد', en: 'Pending', cls: 'bg-[#FDF4E6] text-[#8C5B12] border-[#EEDAB6]'},
   open: {ar: 'مفتوحة', en: 'Open', cls: 'bg-[#E6F4EF] text-[#1E6652] border-[#CBE5DB]'},
   closed: {ar: 'مغلقة', en: 'Closed', cls: 'bg-[#EEF2F6] text-[#536878] border-[#D4DEE6]'},
+};
+
+const WA_PURPOSE_PRESETS: Record<
+  ChatWhatsAppActionPurpose,
+  {titleAr: string; labelAr: string; messageAr: string; Icon: React.ComponentType<{className?: string}>}
+> = {
+  complete_purchase: {
+    titleAr: 'إتمام الشراء',
+    labelAr: 'إتمام الطلب عبر واتساب',
+    messageAr: 'مرحباً صيدلية البسمة، أود إتمام طلبي بعد التنسيق مع الصيدلي.',
+    Icon: ShoppingBag,
+  },
+  contact_pharmacy: {
+    titleAr: 'التواصل مع الصيدلية',
+    labelAr: 'التواصل مع الصيدلية عبر واتساب',
+    messageAr: 'مرحباً صيدلية البسمة، أود التواصل معكم للاستفسار.',
+    Icon: MessageCircle,
+  },
+  send_location: {
+    titleAr: 'إرسال الموقع',
+    labelAr: 'إرسال الموقع عبر واتساب',
+    messageAr: 'مرحباً صيدلية البسمة، سأرسل لكم موقعي الآن لإتمام التوصيل.',
+    Icon: MapPin,
+  },
 };
 
 function formatTime(iso: string, locale: 'ar' | 'en'): string {
@@ -48,11 +89,26 @@ function formatTime(iso: string, locale: 'ar' | 'en'): string {
 }
 
 export function AdminChat() {
-  const {locale, notify} = usePharmacy();
+  const {
+    locale,
+    settings,
+    products,
+    offers,
+    promotions,
+    promoCarouselItems,
+    navigateCustomer,
+    notify,
+  } = usePharmacy();
   const isRtl = locale === 'ar';
+  const currency = isRtl ? settings.currencyAr || 'د.ل' : settings.currencyEn || 'LYD';
+  const hasWhatsAppConfigured = Boolean(getEffectiveWhatsAppNumber(settings.whatsapp));
 
+  const [sidebarTab, setSidebarTab] = useState<'conversations' | 'customers'>('conversations');
   const [statusFilter, setStatusFilter] = useState<'all' | ChatConversationStatus>('all');
+  const [customerIdFilter, setCustomerIdFilter] = useState<string>('');
   const [search, setSearch] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [statusCounts, setStatusCounts] = useState<Record<ChatConversationStatus, number>>({
     open: 0,
@@ -63,6 +119,10 @@ export function AdminChat() {
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
 
+  const [customers, setCustomers] = useState<AdminChatCustomer[]>([]);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
+  const [customersError, setCustomersError] = useState<string | null>(null);
+
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -71,7 +131,19 @@ export function AdminChat() {
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
+  // Composer + Attachments + Pharmacist-only WhatsApp Action Builder
   const [replyText, setReplyText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    ref: ChatAttachmentRef;
+    name: string;
+  } | null>(null);
+  const [pendingWaAction, setPendingWaAction] = useState<ChatWhatsAppActionInput | null>(null);
+  const [pickerMode, setPickerMode] = useState<'product' | 'offer' | null>(null);
+  const [waModalOpen, setWaModalOpen] = useState(false);
+  const [waPurpose, setWaPurpose] = useState<ChatWhatsAppActionPurpose>('complete_purchase');
+  const [waLabel, setWaLabel] = useState(WA_PURPOSE_PRESETS.complete_purchase.labelAr);
+  const [waMessage, setWaMessage] = useState(WA_PURPOSE_PRESETS.complete_purchase.messageAr);
+
   const [sending, setSending] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
   const clientMsgIdRef = useRef(generateClientMessageId());
@@ -88,6 +160,7 @@ export function AdminChat() {
       try {
         const res = await fetchAdminChatInbox({
           status: statusFilter,
+          customerId: customerIdFilter || undefined,
           search,
           limit: 100,
         });
@@ -126,12 +199,40 @@ export function AdminChat() {
         setLoadingInbox(false);
       }
     },
-    [statusFilter, search, activeConvId, isRtl],
+    [statusFilter, customerIdFilter, search, activeConvId, isRtl],
   );
+
+  const loadCustomers = useCallback(async () => {
+    setLoadingCustomers(true);
+    setCustomersError(null);
+    try {
+      const res = await fetchAdminChatCustomers({
+        search: customerSearch,
+        limit: 100,
+      });
+      setCustomers(res.customers);
+    } catch (err) {
+      setCustomersError(
+        err instanceof Error
+          ? err.message
+          : isRtl
+          ? 'تعذّر تحميل حسابات العملاء.'
+          : 'Unable to load customer accounts.',
+      );
+    } finally {
+      setLoadingCustomers(false);
+    }
+  }, [customerSearch, isRtl]);
 
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
+
+  useEffect(() => {
+    if (sidebarTab === 'customers') {
+      void loadCustomers();
+    }
+  }, [sidebarTab, loadCustomers]);
 
   const loadThread = useCallback(
     async (
@@ -227,19 +328,30 @@ export function AdminChat() {
     }
   };
 
+  const handleSelectCustomerAccount = (cust: AdminChatCustomer) => {
+    setCustomerIdFilter(cust.customerId);
+    setStatusFilter('all');
+    setSearch('');
+    setSidebarTab('conversations');
+  };
+
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConvId) return;
     const text = replyText.trim();
-    if (!text) return;
+    if (!text && !pendingAttachment && !pendingWaAction) return;
     setSending(true);
     try {
       const res = await sendAdminChatReply(activeConvId, {
-        messageText: text,
+        messageText: text || undefined,
+        attachment: pendingAttachment?.ref,
+        whatsappAction: pendingWaAction || undefined,
         clientMessageId: clientMsgIdRef.current,
       });
       clientMsgIdRef.current = generateClientMessageId();
       setReplyText('');
+      setPendingAttachment(null);
+      setPendingWaAction(null);
       setActiveConv(res.conversation);
       setMessages((prev) => {
         if (prev.some((m) => m.messageId === res.message.messageId)) return prev;
@@ -300,6 +412,31 @@ export function AdminChat() {
     }
   };
 
+  const handleOpenWaModal = () => {
+    const preset = WA_PURPOSE_PRESETS[waPurpose];
+    setWaLabel(pendingWaAction?.label || preset.labelAr);
+    setWaMessage(pendingWaAction?.message || preset.messageAr);
+    setWaModalOpen(true);
+  };
+
+  const handleWaPurposeChange = (next: ChatWhatsAppActionPurpose) => {
+    setWaPurpose(next);
+    const preset = WA_PURPOSE_PRESETS[next];
+    setWaLabel(preset.labelAr);
+    setWaMessage(preset.messageAr);
+  };
+
+  const handleConfirmWaAction = (e: React.FormEvent) => {
+    e.preventDefault();
+    const preset = WA_PURPOSE_PRESETS[waPurpose];
+    setPendingWaAction({
+      purpose: waPurpose,
+      label: waLabel.trim() || preset.labelAr,
+      message: waMessage.trim() || preset.messageAr,
+    });
+    setWaModalOpen(false);
+  };
+
   const handleEnableNotif = async () => {
     const res = await requestBrowserNotificationPermission();
     setNotifPermission(res);
@@ -320,8 +457,8 @@ export function AdminChat() {
           </h1>
           <p className="text-sm text-[#6C808F] mt-1">
             {isRtl
-              ? 'جميع المحادثات والرسائل محفوظة في Google Sheets (ConversationsStore / MessagesStore).'
-              : 'All conversations are stored persistently in Google Sheets.'}
+              ? 'إدارة حسابات العملاء ومحادثاتهم الدائمة، مع إرفاق المنتجات والعروض وأزرار واتساب.'
+              : 'Manage customer accounts, conversations, product/offer cards, and WhatsApp actions.'}
           </p>
         </div>
 
@@ -354,125 +491,262 @@ export function AdminChat() {
           )}
           <button
             type="button"
-            onClick={() => void loadInbox()}
-            disabled={loadingInbox}
+            onClick={() => {
+              void loadInbox();
+              if (sidebarTab === 'customers') void loadCustomers();
+            }}
+            disabled={loadingInbox || loadingCustomers}
             className="min-h-[42px] px-3.5 rounded-xl bg-white border border-[#DCE7EE] text-xs font-bold text-[#354B5C] inline-flex items-center gap-1.5 btn-press"
           >
-            <RefreshCw className={`w-4 h-4 ${loadingInbox ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-4 h-4 ${loadingInbox || loadingCustomers ? 'animate-spin' : ''}`}
+            />
             <span>{isRtl ? 'تحديث' : 'Refresh'}</span>
           </button>
         </div>
       </div>
 
-      {/* Main Split View (Android stacks cleanly) */}
+      {/* Main Split View */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Inbox Sidebar */}
+        {/* Sidebar: Conversations & Customer Accounts */}
         <section
           className={`lg:col-span-5 bg-white rounded-2xl border border-[#DCE7EE] overflow-hidden ${
             activeConvId ? 'hidden lg:block' : 'block'
           }`}
         >
-          <div className="p-3.5 border-b border-[#DCE7EE] space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#879AA8] absolute start-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={isRtl ? 'ابحث بالاسم أو رقم الهاتف...' : 'Search name or phone...'}
-                className="w-full min-h-[44px] ps-9 pe-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-4 gap-1.5">
-              {(
-                [
-                  {id: 'all', label: isRtl ? 'الكل' : 'All', count: statusCounts.open + statusCounts.pending + statusCounts.closed},
-                  {id: 'pending', label: isRtl ? 'بانتظار' : 'Pending', count: statusCounts.pending},
-                  {id: 'open', label: isRtl ? 'مفتوحة' : 'Open', count: statusCounts.open},
-                  {id: 'closed', label: isRtl ? 'مغلقة' : 'Closed', count: statusCounts.closed},
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`min-h-[40px] px-1.5 rounded-lg text-[11px] font-bold transition-colors ${
-                    statusFilter === tab.id
-                      ? 'bg-[#1D6F8A] text-white'
-                      : 'bg-[#F0F5F9] text-[#536878]'
-                  }`}
-                >
-                  {tab.label} ({tab.count})
-                </button>
-              ))}
-            </div>
+          {/* Sidebar Mode Switch */}
+          <div className="grid grid-cols-2 border-b border-[#DCE7EE] bg-[#F7FAFC]">
+            <button
+              type="button"
+              onClick={() => setSidebarTab('conversations')}
+              className={`min-h-[44px] text-xs font-bold inline-flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                sidebarTab === 'conversations'
+                  ? 'border-[#1D6F8A] text-[#1D6F8A] bg-white'
+                  : 'border-transparent text-[#536878]'
+              }`}
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{isRtl ? 'المحادثات' : 'Conversations'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('customers')}
+              className={`min-h-[44px] text-xs font-bold inline-flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                sidebarTab === 'customers'
+                  ? 'border-[#1D6F8A] text-[#1D6F8A] bg-white'
+                  : 'border-transparent text-[#536878]'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>{isRtl ? 'حسابات العملاء' : 'Customers'}</span>
+            </button>
           </div>
 
-          {inboxError && (
-            <div className="m-3 p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
-              {inboxError}
-            </div>
-          )}
-
-          <div className="divide-y divide-[#EDF3F7] max-h-[65vh] overflow-y-auto">
-            {loadingInbox && conversations.length === 0 ? (
-              <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isRtl ? 'جاري التحميل...' : 'Loading...'}</span>
-              </div>
-            ) : conversations.length === 0 ? (
-              <div className="py-12 text-center space-y-2 px-4">
-                <MessageCircle className="w-9 h-9 text-[#9FB4C2] mx-auto" />
-                <p className="text-sm text-[#6C808F]">
-                  {isRtl ? 'لا توجد محادثات مطابقة.' : 'No matching conversations.'}
-                </p>
-              </div>
-            ) : (
-              conversations.map((conv) => {
-                const badge = STATUS_BADGE[conv.status];
-                const selected = conv.conversationId === activeConvId;
-                return (
-                  <button
-                    key={conv.conversationId}
-                    type="button"
-                    onClick={() => handleSelectConv(conv)}
-                    className={`w-full text-start p-4 transition-colors space-y-1.5 ${
-                      selected ? 'bg-[#E8F2F6]' : 'hover:bg-[#F7FAFC]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-[#1E3140] truncate">
-                        {conv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {conv.unreadForAdmin > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#9E424F] text-white text-[11px] font-bold tabular-nums">
-                            {conv.unreadForAdmin}
-                          </span>
-                        )}
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.cls}`}>
-                          {isRtl ? badge.ar : badge.en}
-                        </span>
-                      </div>
-                    </div>
-                    <p
-                      dir={conv.customerPhone ? 'ltr' : undefined}
-                      className={`text-[11px] text-[#6C808F] ${conv.customerPhone ? 'text-end tabular-nums' : ''}`}
+          {sidebarTab === 'conversations' ? (
+            <>
+              <div className="p-3.5 border-b border-[#DCE7EE] space-y-2.5">
+                {customerIdFilter && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#E8F2F6] text-[#1D6F8A] text-[11px] font-bold">
+                    <span className="truncate font-mono" dir="ltr">
+                      {customerIdFilter}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerIdFilter('')}
+                      className="p-0.5 rounded hover:bg-white"
+                      aria-label={isRtl ? 'إلغاء التصفية' : 'Clear filter'}
                     >
-                      {conv.customerPhone || (isRtl ? 'محادثة مجهولة (بدون رقم هاتف)' : 'Anonymous (no phone)')}
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#879AA8] absolute start-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={
+                      isRtl ? 'ابحث باسم المستخدم أو معرف العميل...' : 'Search username or ID...'
+                    }
+                    className="w-full min-h-[42px] ps-9 pe-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: isRtl ? 'الكل' : 'All',
+                        count: statusCounts.open + statusCounts.pending + statusCounts.closed,
+                      },
+                      {id: 'pending', label: isRtl ? 'بانتظار' : 'Pending', count: statusCounts.pending},
+                      {id: 'open', label: isRtl ? 'مفتوحة' : 'Open', count: statusCounts.open},
+                      {id: 'closed', label: isRtl ? 'مغلقة' : 'Closed', count: statusCounts.closed},
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setStatusFilter(tab.id)}
+                      className={`min-h-[38px] px-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                        statusFilter === tab.id
+                          ? 'bg-[#1D6F8A] text-white'
+                          : 'bg-[#F0F5F9] text-[#536878]'
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {inboxError && (
+                <div className="m-3 p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
+                  {inboxError}
+                </div>
+              )}
+
+              <div className="divide-y divide-[#EDF3F7] max-h-[65vh] overflow-y-auto">
+                {loadingInbox && conversations.length === 0 ? (
+                  <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{isRtl ? 'جاري التحميل...' : 'Loading...'}</span>
+                  </div>
+                ) : conversations.length === 0 ? (
+                  <div className="py-12 text-center space-y-2 px-4">
+                    <MessageCircle className="w-9 h-9 text-[#9FB4C2] mx-auto" />
+                    <p className="text-sm text-[#6C808F]">
+                      {isRtl ? 'لا توجد محادثات مطابقة.' : 'No matching conversations.'}
                     </p>
-                    <p className="text-xs text-[#354B5C] truncate">
-                      {conv.lastMessagePreview || (isRtl ? 'لا توجد رسائل بعد.' : 'No messages yet.')}
+                  </div>
+                ) : (
+                  conversations.map((conv) => {
+                    const badge = STATUS_BADGE[conv.status];
+                    const selected = conv.conversationId === activeConvId;
+                    return (
+                      <button
+                        key={conv.conversationId}
+                        type="button"
+                        onClick={() => handleSelectConv(conv)}
+                        className={`w-full text-start p-4 transition-colors space-y-1.5 ${
+                          selected ? 'bg-[#E8F2F6]' : 'hover:bg-[#F7FAFC]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-[#1E3140] truncate">
+                            {conv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {conv.unreadForAdmin > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-[#9E424F] text-white text-[11px] font-bold tabular-nums">
+                                {conv.unreadForAdmin}
+                              </span>
+                            )}
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.cls}`}
+                            >
+                              {isRtl ? badge.ar : badge.en}
+                            </span>
+                          </div>
+                        </div>
+
+                        {conv.customerId && (
+                          <p
+                            dir="ltr"
+                            className="inline-block px-1.5 py-0.5 rounded bg-[#F0F5F9] text-[#536878] text-[10px] font-mono"
+                          >
+                            {conv.customerId}
+                          </p>
+                        )}
+
+                        <p className="text-xs text-[#354B5C] truncate">
+                          {conv.lastMessagePreview ||
+                            (isRtl ? 'لا توجد رسائل بعد.' : 'No messages yet.')}
+                        </p>
+                        <p className="text-[10px] text-[#879AA8] tabular-nums">
+                          {formatTime(conv.lastMessageAt || conv.createdAt, locale)}
+                        </p>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="p-3.5 border-b border-[#DCE7EE]">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#879AA8] absolute start-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder={
+                      isRtl ? 'ابحث باسم المستخدم أو معرف العميل...' : 'Search customer accounts...'
+                    }
+                    className="w-full min-h-[42px] ps-9 pe-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
+                  />
+                </div>
+              </div>
+
+              {customersError && (
+                <div className="m-3 p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
+                  {customersError}
+                </div>
+              )}
+
+              <div className="divide-y divide-[#EDF3F7] max-h-[65vh] overflow-y-auto">
+                {loadingCustomers && customers.length === 0 ? (
+                  <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{isRtl ? 'جاري تحميل الحسابات...' : 'Loading accounts...'}</span>
+                  </div>
+                ) : customers.length === 0 ? (
+                  <div className="py-12 text-center space-y-2 px-4">
+                    <Users className="w-9 h-9 text-[#9FB4C2] mx-auto" />
+                    <p className="text-sm text-[#6C808F]">
+                      {isRtl ? 'لا توجد حسابات عملاء مسجلة بعد.' : 'No customer accounts yet.'}
                     </p>
-                    <p className="text-[10px] text-[#879AA8] tabular-nums">
-                      {formatTime(conv.lastMessageAt || conv.createdAt, locale)}
-                    </p>
-                  </button>
-                );
-              })
-            )}
-          </div>
+                  </div>
+                ) : (
+                  customers.map((cust) => (
+                    <button
+                      key={cust.customerId}
+                      type="button"
+                      onClick={() => handleSelectCustomerAccount(cust)}
+                      className="w-full text-start p-4 hover:bg-[#F7FAFC] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-[#1E3140] truncate">
+                          {cust.username || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {cust.unreadForAdmin > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#9E424F] text-white text-[10px] font-bold tabular-nums">
+                              {cust.unreadForAdmin}
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-[#E8F2F6] text-[#1D6F8A] text-[10px] font-bold tabular-nums">
+                            {cust.conversationCount} {isRtl ? 'محادثة' : 'chats'}
+                          </span>
+                        </div>
+                      </div>
+                      <p dir="ltr" className="text-[11px] text-[#536878] font-mono text-end">
+                        {cust.customerId}
+                      </p>
+                      <p className="text-[10px] text-[#879AA8] tabular-nums">
+                        {isRtl ? 'آخر نشاط: ' : 'Last seen: '}
+                        {formatTime(cust.lastMessageAt || cust.lastSeenAt || cust.createdAt, locale)}
+                      </p>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
         </section>
 
         {/* Active Conversation Panel */}
@@ -485,7 +759,9 @@ export function AdminChat() {
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center text-[#6C808F] gap-2">
               <MessageCircle className="w-10 h-10 text-[#9FB4C2]" />
               <p className="text-sm font-semibold">
-                {isRtl ? 'اختر محادثة من القائمة لعرض الرسائل والرد.' : 'Select a conversation to reply.'}
+                {isRtl
+                  ? 'اختر محادثة أو حساب عميل من القائمة لعرض الرسائل والرد.'
+                  : 'Select a conversation to reply.'}
               </p>
             </div>
           ) : (
@@ -505,12 +781,21 @@ export function AdminChat() {
                       <h2 className="text-sm font-extrabold text-[#1E3140] truncate">
                         {activeConv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
                       </h2>
-                      <p
-                        dir={activeConv.customerPhone ? 'ltr' : undefined}
-                        className={`text-xs text-[#6C808F] ${activeConv.customerPhone ? 'text-end tabular-nums' : ''}`}
-                      >
-                        {activeConv.customerPhone || (isRtl ? 'محادثة مجهولة (بدون رقم هاتف)' : 'Anonymous (no phone)')}
-                      </p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {activeConv.customerId && (
+                          <span
+                            dir="ltr"
+                            className="text-[11px] font-mono text-[#1D6F8A] bg-[#E8F2F6] px-1.5 py-0.5 rounded"
+                          >
+                            {activeConv.customerId}
+                          </span>
+                        )}
+                        {activeConv.customerPhone && (
+                          <span dir="ltr" className="text-xs text-[#6C808F] tabular-nums">
+                            {activeConv.customerPhone}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <span
@@ -526,7 +811,7 @@ export function AdminChat() {
                   <button
                     type="button"
                     onClick={() => void handleMarkRead()}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#EFF5F9] text-[#1D6F8A] text-xs font-bold inline-flex items-center gap-1 btn-press"
+                    className="min-h-[38px] px-3 rounded-xl bg-[#EFF5F9] text-[#1D6F8A] text-xs font-bold inline-flex items-center gap-1 btn-press"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
                     <span>{isRtl ? 'تحديد كمقروء' : 'Mark Read'}</span>
@@ -536,7 +821,7 @@ export function AdminChat() {
                       type="button"
                       disabled={statusBusy}
                       onClick={() => void handleStatusChange('closed')}
-                      className="min-h-[40px] px-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-bold disabled:opacity-50 btn-press"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-bold disabled:opacity-50 btn-press"
                     >
                       {isRtl ? 'إغلاق المحادثة' : 'Close'}
                     </button>
@@ -545,7 +830,7 @@ export function AdminChat() {
                       type="button"
                       disabled={statusBusy}
                       onClick={() => void handleStatusChange('open')}
-                      className="min-h-[40px] px-3 rounded-xl bg-[#E6F4EF] text-[#1E6652] text-xs font-bold disabled:opacity-50 btn-press"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#E6F4EF] text-[#1E6652] text-xs font-bold disabled:opacity-50 btn-press"
                     >
                       {isRtl ? 'إعادة فتح المحادثة' : 'Reopen'}
                     </button>
@@ -553,7 +838,7 @@ export function AdminChat() {
                   <button
                     type="button"
                     onClick={() => void loadThread(activeConvId)}
-                    className="min-h-[40px] min-w-[40px] rounded-xl bg-[#F0F5F9] text-[#354B5C] inline-flex items-center justify-center btn-press"
+                    className="min-h-[38px] min-w-[38px] rounded-xl bg-[#F0F5F9] text-[#354B5C] inline-flex items-center justify-center btn-press"
                     aria-label={isRtl ? 'تحديث' : 'Refresh'}
                   >
                     <RefreshCw className={`w-4 h-4 ${loadingMsgs ? 'animate-spin' : ''}`} />
@@ -561,6 +846,7 @@ export function AdminChat() {
                 </div>
               </div>
 
+              {/* Messages Feed */}
               <div className="flex-1 p-4 space-y-3 min-h-[280px] max-h-[55vh] overflow-y-auto bg-[#F5F9FC]">
                 {hasMore && (
                   <div className="text-center">
@@ -570,7 +856,7 @@ export function AdminChat() {
                       onClick={() =>
                         void loadThread(activeConvId, {older: true, before: nextBefore})
                       }
-                      className="min-h-[38px] px-4 rounded-xl bg-white border border-[#DCE7EE] text-xs font-bold text-[#1D6F8A] inline-flex items-center gap-1.5"
+                      className="min-h-[36px] px-4 rounded-xl bg-white border border-[#DCE7EE] text-xs font-bold text-[#1D6F8A] inline-flex items-center gap-1.5"
                     >
                       {loadingOlder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       <span>{isRtl ? 'تحميل رسائل أقدم' : 'Load older messages'}</span>
@@ -592,7 +878,7 @@ export function AdminChat() {
                         className={`flex ${isPharmacist ? 'justify-start' : 'justify-end'}`}
                       >
                         <div
-                          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                          className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-xs ${
                             isPharmacist
                               ? 'bg-[#267E66] text-white rounded-se-sm'
                               : 'bg-white text-[#1E3140] border border-[#DCE7EE] rounded-ss-sm'
@@ -605,9 +891,31 @@ export function AdminChat() {
                                 : 'Pharmacist'
                               : activeConv.customerName}
                           </p>
-                          <p>{msg.messageText}</p>
+
+                          {msg.messageText && (
+                            <p className="whitespace-pre-wrap">{msg.messageText}</p>
+                          )}
+
+                          {msg.attachment && (
+                            <ChatAttachmentCard
+                              attachment={msg.attachment}
+                              locale={locale}
+                              currency={currency}
+                              isDarkBubble={isPharmacist}
+                              onNavigate={navigateCustomer}
+                            />
+                          )}
+
+                          {isPharmacist && msg.whatsappAction && (
+                            <ChatWhatsAppActionButton
+                              action={msg.whatsappAction}
+                              whatsappNumber={settings.whatsapp}
+                              locale={locale}
+                            />
+                          )}
+
                           <div
-                            className={`mt-1 flex items-center gap-1 text-[10px] tabular-nums ${
+                            className={`mt-1.5 flex items-center gap-1 text-[10px] tabular-nums ${
                               isPharmacist ? 'text-white/75' : 'text-[#879AA8]'
                             }`}
                           >
@@ -627,10 +935,75 @@ export function AdminChat() {
                 <div ref={messagesEndRef} />
               </div>
 
+              {/* Pharmacist Composer */}
               <form
                 onSubmit={(e) => void handleSendReply(e)}
                 className="p-3 border-t border-[#DCE7EE] bg-white space-y-2"
               >
+                {(pendingAttachment || pendingWaAction) && (
+                  <div className="flex flex-wrap gap-2">
+                    {pendingAttachment && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EDF5F9] border border-[#CFE0EA] text-xs font-bold text-[#1E3140]">
+                        {pendingAttachment.ref.type === 'product' ? (
+                          <Package className="w-3.5 h-3.5 text-[#1D6F8A]" />
+                        ) : (
+                          <Tag className="w-3.5 h-3.5 text-[#8C5B12]" />
+                        )}
+                        <span className="max-w-[180px] truncate">{pendingAttachment.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPendingAttachment(null)}
+                          className="p-0.5 hover:bg-white rounded"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {pendingWaAction && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#E6F8EE] border border-[#BFE8CF] text-xs font-bold text-[#166534]">
+                        <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                        <span className="max-w-[200px] truncate">
+                          {pendingWaAction.label || WA_PURPOSE_PRESETS[pendingWaAction.purpose].labelAr}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPendingWaAction(null)}
+                          className="p-0.5 hover:bg-white rounded"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('product')}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#EFF5F9] hover:bg-[#E1ECF4] text-[#1D6F8A] text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'إرفاق منتج' : 'Product'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('offer')}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#FDF4E6] hover:bg-[#F9E9CE] text-[#8C5B12] text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'إرفاق عرض' : 'Offer'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenWaModal}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#E6F8EE] hover:bg-[#D4F3E1] text-[#166534] text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                    <span>{isRtl ? 'زر واتساب' : 'WhatsApp Button'}</span>
+                  </button>
+                </div>
+
                 <div className="flex items-end gap-2">
                   <textarea
                     rows={2}
@@ -642,7 +1015,9 @@ export function AdminChat() {
                   />
                   <button
                     type="submit"
-                    disabled={sending || !replyText.trim()}
+                    disabled={
+                      sending || (!replyText.trim() && !pendingAttachment && !pendingWaAction)
+                    }
                     className="min-h-[48px] min-w-[48px] px-4 rounded-xl bg-[#267E66] hover:bg-[#1E6652] disabled:opacity-50 text-white font-bold inline-flex items-center justify-center gap-1.5 btn-press shrink-0"
                     aria-label={isRtl ? 'إرسال الرد' : 'Send reply'}
                   >
@@ -658,6 +1033,124 @@ export function AdminChat() {
           )}
         </section>
       </div>
+
+      {/* Product / Offer Attachment Picker */}
+      {pickerMode && (
+        <ChatAttachmentPickerModal
+          mode={pickerMode}
+          products={products}
+          offers={offers}
+          promotions={promotions}
+          promoCarouselItems={promoCarouselItems}
+          locale={locale}
+          currency={currency}
+          onClose={() => setPickerMode(null)}
+          onSelect={(ref, name) => {
+            setPendingAttachment({ref, name});
+            setPickerMode(null);
+          }}
+        />
+      )}
+
+      {/* Pharmacist-Only WhatsApp Action Builder Modal */}
+      {waModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F2433]/45 flex items-center justify-center p-4"
+          onClick={() => setWaModalOpen(false)}
+        >
+          <form
+            onSubmit={handleConfirmWaAction}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-[#DCE7EE] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#1E3140]">
+                {isRtl ? 'إدراج زر واتساب للعميل' : 'Insert WhatsApp Action Button'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setWaModalOpen(false)}
+                className="p-1 rounded-lg bg-[#F0F5F9]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!hasWhatsAppConfigured && (
+              <div className="p-3 rounded-xl bg-[#FDF4E6] border border-[#EEDAB6] text-[#7D4B10] text-xs font-semibold">
+                {isRtl
+                  ? 'تنبيه: رقم واتساب الصيدلية غير مهيأ حالياً في الإعدادات. يمكنك حفظ الزر لكنه لن يفتح رابطاً حتى يتم ضبط الرقم.'
+                  : 'Warning: Pharmacy WhatsApp number is not configured in Settings yet.'}
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(Object.keys(WA_PURPOSE_PRESETS) as ChatWhatsAppActionPurpose[]).map((key) => {
+                const preset = WA_PURPOSE_PRESETS[key];
+                const Icon = preset.Icon;
+                const active = waPurpose === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleWaPurposeChange(key)}
+                    className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center gap-1 transition-colors ${
+                      active
+                        ? 'bg-[#E6F8EE] border-[#25D366] text-[#166534]'
+                        : 'bg-[#F7FAFC] border-[#DCE7EE] text-[#536878]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span className="text-center leading-tight">{preset.titleAr}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#354B5C] mb-1">
+                {isRtl ? 'نص الزر' : 'Button label'}
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={waLabel}
+                onChange={(e) => setWaLabel(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#354B5C] mb-1">
+                {isRtl ? 'الرسالة الجاهزة في واتساب' : 'Prepared WhatsApp message'}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={waMessage}
+                onChange={(e) => setWaMessage(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm resize-none"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 min-h-[44px] rounded-xl bg-[#25D366] hover:bg-[#1EBE5B] text-white text-xs font-extrabold"
+              >
+                {isRtl ? 'إرفاق الزر مع الرد' : 'Attach button'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaModalOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-[#F0F5F9] text-[#354B5C] text-xs font-bold"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

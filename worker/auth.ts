@@ -372,6 +372,16 @@ export function generateConversationId(): string {
   return `conv-${hex}`;
 }
 
+export function generateCustomerId(): string {
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return `cust-${hex}`;
+}
+
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
   const bytes = new Uint8Array(digest);

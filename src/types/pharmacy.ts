@@ -641,9 +641,41 @@ export type AdminSection =
 
 export type ChatConversationStatus = 'open' | 'pending' | 'closed';
 export type ChatSenderType = 'customer' | 'pharmacist';
+export type ChatAttachmentType = 'product' | 'offer';
+export type ChatWhatsAppActionPurpose = 'complete_purchase' | 'contact_pharmacy' | 'send_location';
+
+export interface ChatAttachmentRef {
+  type: ChatAttachmentType;
+  id: string;
+}
+
+export interface ChatAttachment {
+  type: ChatAttachmentType;
+  id: string;
+  name: string;
+  description: string;
+  price: number | null;
+  originalPrice: number | null;
+  imageUrl: string;
+  linkPath: string;
+  discountLabel: string;
+}
+
+export interface ChatWhatsAppAction {
+  purpose: ChatWhatsAppActionPurpose;
+  label: string;
+  message: string;
+}
+
+export interface ChatWhatsAppActionInput {
+  purpose: ChatWhatsAppActionPurpose;
+  label?: string;
+  message?: string;
+}
 
 export interface ChatConversation {
   conversationId: string;
+  customerId?: string;
   customerName: string;
   customerPhone: string;
   status: ChatConversationStatus;
@@ -660,6 +692,8 @@ export interface ChatMessage {
   conversationId: string;
   senderType: ChatSenderType;
   messageText: string;
+  attachment?: ChatAttachment | null;
+  whatsappAction?: ChatWhatsAppAction | null;
   createdAt: string;
   readAt: string;
   messageStatus: string;
@@ -670,6 +704,41 @@ export interface ChatSessionPointer {
   accessToken: string;
   customerName?: string;
   savedAt: string;
+}
+
+export interface ChatCustomerAccount {
+  customerId: string;
+  username: string;
+  status: 'active' | 'suspended';
+  conversationIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  lastSeenAt: string;
+}
+
+export interface ChatAccountSessionPointer {
+  customerId: string;
+  accessToken: string;
+  username?: string;
+  savedAt: string;
+}
+
+export interface AdminChatCustomer {
+  customerId: string;
+  username: string;
+  status: 'active' | 'suspended';
+  conversationIds: string[];
+  conversationCount: number;
+  unreadForAdmin: number;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lastSeenAt: string;
+}
+
+export interface AdminChatCustomersList {
+  customers: AdminChatCustomer[];
+  totalCount: number;
 }
 
 export interface ChatMessagesPage {
@@ -685,4 +754,5 @@ export interface AdminChatInbox {
   totalUnreadAdmin: number;
   statusCounts: Record<ChatConversationStatus, number>;
 }
+
 

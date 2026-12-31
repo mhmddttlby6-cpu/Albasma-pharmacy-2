@@ -72,7 +72,13 @@ export type AppsScriptPostOperation =
   | { section: 'chat'; op: 'adminGetMessages'; payload: Record<string, unknown> }
   | { section: 'chat'; op: 'adminSendReply'; payload: Record<string, unknown> }
   | { section: 'chat'; op: 'adminMarkRead'; payload: { conversationId: string } }
-  | { section: 'chat'; op: 'adminSetStatus'; payload: { conversationId: string; status: 'open' | 'pending' | 'closed' } };
+  | { section: 'chat'; op: 'adminSetStatus'; payload: { conversationId: string; status: 'open' | 'pending' | 'closed' } }
+  | { section: 'chat'; op: 'createCustomerAccount'; payload: { customerId: string; credentialHash: string; username?: string } }
+  | { section: 'chat'; op: 'getCustomerAccount'; payload: { credentialHash: string } }
+  | { section: 'chat'; op: 'updateCustomerUsername'; payload: { credentialHash: string; username: string } }
+  | { section: 'chat'; op: 'verifyCustomerAccount'; payload: { customerId: string; credentialHash: string } }
+  | { section: 'chat'; op: 'linkLegacyConversation'; payload: { credentialHash: string; conversationId: string; legacyAccessTokenHash: string } }
+  | { section: 'chat'; op: 'adminListCustomers'; payload: Record<string, unknown> };
 
 export interface AppsScriptErrorBody {
   ok: false;

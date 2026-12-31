@@ -1383,6 +1383,23 @@ const ALLOWED_CHAT_STATUSES = new Set(['open', 'pending', 'closed']);
 
 export const MAX_CHAT_MESSAGE_CHARS = 2000;
 export const MAX_CHAT_NAME_CHARS = 80;
+export const MAX_CHAT_USERNAME_CHARS = 60;
+export const MAX_CHAT_WA_LABEL_CHARS = 80;
+export const MAX_CHAT_WA_MESSAGE_CHARS = 1000;
+
+const ALLOWED_CHAT_ATTACHMENT_TYPES = new Set(['product', 'offer']);
+const ALLOWED_CHAT_WA_PURPOSES = new Set(['complete_purchase', 'contact_pharmacy', 'send_location']);
+
+export interface ValidatedChatAttachmentInput {
+  type: 'product' | 'offer';
+  id: string;
+}
+
+export interface ValidatedChatWhatsAppActionInput {
+  purpose: 'complete_purchase' | 'contact_pharmacy' | 'send_location';
+  label?: string;
+  message?: string;
+}
 
 function sanitizeChatString(raw: unknown, field: string, minLen: number, maxLen: number): string {
   if (typeof raw !== 'string') {
@@ -1400,6 +1417,44 @@ function sanitizeChatString(raw: unknown, field: string, minLen: number, maxLen:
   return cleaned;
 }
 
+export function validateChatUsername(raw: unknown, field = 'username'): string {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw new ValidationError(field, 'اسم المستخدم يجب أن يكون نصاً.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return sanitizeChatString(trimmed, field, 1, MAX_CHAT_USERNAME_CHARS);
+}
+
+export function validateChatAttachmentInput(raw: unknown): ValidatedChatAttachmentInput {
+  const obj = asRecord(raw, 'attachment');
+  const rawType = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+  if (!ALLOWED_CHAT_ATTACHMENT_TYPES.has(rawType)) {
+    throw new ValidationError('attachment.type', 'نوع المرفق غير مدعوم.');
+  }
+  const id = requireSafeId(obj.id, 'attachment.id', 120);
+  return { type: rawType as 'product' | 'offer', id };
+}
+
+export function validateChatWhatsAppActionInput(raw: unknown): ValidatedChatWhatsAppActionInput {
+  const obj = asRecord(raw, 'whatsappAction');
+  const rawPurpose = typeof obj.purpose === 'string' ? obj.purpose.trim().toLowerCase() : '';
+  if (!ALLOWED_CHAT_WA_PURPOSES.has(rawPurpose)) {
+    throw new ValidationError('whatsappAction.purpose', 'نوع إجراء واتساب غير مدعوم.');
+  }
+  const out: ValidatedChatWhatsAppActionInput = {
+    purpose: rawPurpose as 'complete_purchase' | 'contact_pharmacy' | 'send_location',
+  };
+  if (obj.label !== undefined && obj.label !== null && String(obj.label).trim() !== '') {
+    out.label = sanitizeChatString(obj.label, 'whatsappAction.label', 1, MAX_CHAT_WA_LABEL_CHARS);
+  }
+  if (obj.message !== undefined && obj.message !== null && String(obj.message).trim() !== '') {
+    out.message = sanitizeChatString(obj.message, 'whatsappAction.message', 1, MAX_CHAT_WA_MESSAGE_CHARS);
+  }
+  return out;
+}
+
 export function validateChatAccessToken(raw: unknown, field = 'accessToken'): string {
   if (typeof raw !== 'string') {
     throw new ValidationError(field, 'Valid conversation access token is required.');
@@ -1415,6 +1470,7 @@ export function validateCreateChatConversationPayload(input: unknown): {
   customerName: string;
   customerPhone: string;
   initialMessage: string;
+  initialAttachment?: ValidatedChatAttachmentInput;
   clientMessageId?: string;
 } {
   const obj = asRecord(input);
@@ -1436,25 +1492,53 @@ export function validateCreateChatConversationPayload(input: unknown): {
     initialMessage = sanitizeChatString(obj.initialMessage, 'initialMessage', 1, MAX_CHAT_MESSAGE_CHARS);
   }
 
+  let initialAttachment: ValidatedChatAttachmentInput | undefined;
+  if (obj.initialAttachment !== undefined && obj.initialAttachment !== null) {
+    initialAttachment = validateChatAttachmentInput(obj.initialAttachment);
+  }
+
   let clientMessageId: string | undefined;
   if (obj.clientMessageId !== undefined && obj.clientMessageId !== null && String(obj.clientMessageId).trim() !== '') {
     clientMessageId = requireSafeId(obj.clientMessageId, 'clientMessageId', 120);
   }
 
-  return { customerName, customerPhone: rawPhone, initialMessage, clientMessageId };
+  return { customerName, customerPhone: rawPhone, initialMessage, initialAttachment, clientMessageId };
 }
 
-export function validateChatMessagePayload(input: unknown): {
+export function validateChatMessagePayload(
+  input: unknown,
+  options: { allowWhatsAppAction?: boolean } = {},
+): {
   messageText: string;
   clientMessageId?: string;
+  attachment?: ValidatedChatAttachmentInput;
+  whatsappAction?: ValidatedChatWhatsAppActionInput;
 } {
   const obj = asRecord(input);
-  const messageText = sanitizeChatString(obj.messageText, 'messageText', 1, MAX_CHAT_MESSAGE_CHARS);
+  let messageText = '';
+  if (obj.messageText !== undefined && obj.messageText !== null && String(obj.messageText).trim() !== '') {
+    messageText = sanitizeChatString(obj.messageText, 'messageText', 1, MAX_CHAT_MESSAGE_CHARS);
+  }
+
+  let attachment: ValidatedChatAttachmentInput | undefined;
+  if (obj.attachment !== undefined && obj.attachment !== null) {
+    attachment = validateChatAttachmentInput(obj.attachment);
+  }
+
+  let whatsappAction: ValidatedChatWhatsAppActionInput | undefined;
+  if (options.allowWhatsAppAction && obj.whatsappAction !== undefined && obj.whatsappAction !== null) {
+    whatsappAction = validateChatWhatsAppActionInput(obj.whatsappAction);
+  }
+
+  if (!messageText && !attachment && !whatsappAction) {
+    throw new ValidationError('messageText', 'يرجى كتابة رسالة أو إرفاق منتج أو عرض.');
+  }
+
   let clientMessageId: string | undefined;
   if (obj.clientMessageId !== undefined && obj.clientMessageId !== null && String(obj.clientMessageId).trim() !== '') {
     clientMessageId = requireSafeId(obj.clientMessageId, 'clientMessageId', 120);
   }
-  return { messageText, clientMessageId };
+  return { messageText, clientMessageId, attachment, whatsappAction };
 }
 
 export function validateChatLookupPayload(input: unknown): Array<{ conversationId: string; accessToken: string }> {
@@ -1488,6 +1572,37 @@ export function parseChatRecoveryCode(input: unknown): { conversationId: string;
   const conversationId = requireSafeId(obj.conversationId, 'conversationId', 120);
   const accessToken = validateChatAccessToken(obj.accessToken, 'accessToken');
   return { conversationId, accessToken };
+}
+
+export function parseCustomerRecoveryCode(input: unknown): { customerId: string; accessToken: string } {
+  const obj = asRecord(input);
+  if (typeof obj.recoveryCode === 'string' && obj.recoveryCode.trim()) {
+    const raw = obj.recoveryCode.trim();
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx <= 0 || dotIdx === raw.length - 1) {
+      throw new ValidationError('recoveryCode', 'صيغة رمز استعادة الحساب غير صالحة.');
+    }
+    const customerId = requireSafeId(raw.slice(0, dotIdx).trim(), 'customerId', 120);
+    const accessToken = validateChatAccessToken(raw.slice(dotIdx + 1).trim(), 'accessToken');
+    return { customerId, accessToken };
+  }
+  const customerId = requireSafeId(obj.customerId, 'customerId', 120);
+  const accessToken = validateChatAccessToken(obj.accessToken, 'accessToken');
+  return { customerId, accessToken };
+}
+
+export function validateLinkLegacyConversationPayload(input: unknown): {
+  conversationId: string;
+  legacyAccessToken: string;
+} {
+  const obj = asRecord(input);
+  if (typeof obj.recoveryCode === 'string' && obj.recoveryCode.trim()) {
+    const parsed = parseChatRecoveryCode({ recoveryCode: obj.recoveryCode });
+    return { conversationId: parsed.conversationId, legacyAccessToken: parsed.accessToken };
+  }
+  const conversationId = requireSafeId(obj.conversationId, 'conversationId', 120);
+  const legacyAccessToken = validateChatAccessToken(obj.legacyAccessToken, 'legacyAccessToken');
+  return { conversationId, legacyAccessToken };
 }
 
 export function validateChatStatus(raw: unknown): 'open' | 'pending' | 'closed' {

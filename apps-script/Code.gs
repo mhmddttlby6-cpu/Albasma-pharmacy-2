@@ -38,6 +38,7 @@ var SHEET_NAMES = {
   MEDIA: 'Media',
   CONVERSATIONS_STORE: 'ConversationsStore',
   MESSAGES_STORE: 'MessagesStore',
+  CUSTOMERS_STORE: 'CustomersStore',
 };
 
 /**
@@ -66,6 +67,17 @@ var MESSAGES_STORE_HEADERS = [
   'createdAt',
   'readAt',
   'messageStatus',
+];
+
+var CUSTOMERS_STORE_HEADERS = [
+  'customerId',
+  'username',
+  'credentialHash',
+  'status',
+  'conversationIdsJson',
+  'createdAt',
+  'updatedAt',
+  'lastSeenAt',
 ];
 
 /**
@@ -680,6 +692,36 @@ function doPost(e) {
           var updatedConv = adminSetChatStatus_(ss, payload);
           return jsonResponse({ ok: true, section: 'chat', op: 'adminSetStatus', data: updatedConv });
         });
+      }
+      if (op === 'createCustomerAccount') {
+        return withWriteLock_(function () {
+          var createdAcc = createCustomerAccount_(ss, payload);
+          return jsonResponse({ ok: true, section: 'chat', op: 'createCustomerAccount', data: createdAcc });
+        });
+      }
+      if (op === 'getCustomerAccount') {
+        var accData = getCustomerAccount_(ss, payload);
+        return jsonResponse({ ok: true, section: 'chat', op: 'getCustomerAccount', data: accData });
+      }
+      if (op === 'updateCustomerUsername') {
+        return withWriteLock_(function () {
+          var updatedAcc = updateCustomerUsername_(ss, payload);
+          return jsonResponse({ ok: true, section: 'chat', op: 'updateCustomerUsername', data: updatedAcc });
+        });
+      }
+      if (op === 'verifyCustomerAccount') {
+        var verifiedAcc = verifyCustomerAccount_(ss, payload);
+        return jsonResponse({ ok: true, section: 'chat', op: 'verifyCustomerAccount', data: verifiedAcc });
+      }
+      if (op === 'linkLegacyConversation') {
+        return withWriteLock_(function () {
+          var linkedResult = linkLegacyConversation_(ss, payload);
+          return jsonResponse({ ok: true, section: 'chat', op: 'linkLegacyConversation', data: linkedResult });
+        });
+      }
+      if (op === 'adminListCustomers') {
+        var customersList = adminListCustomers_(ss, payload);
+        return jsonResponse({ ok: true, section: 'chat', op: 'adminListCustomers', data: customersList });
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for chat.');
     }
@@ -2838,11 +2880,31 @@ function handleUnexpectedError_(err, methodLabel) {
  * ========================================================================== */
 
 var CHAT_MAX_MESSAGE_LENGTH = 2000;
+var CHAT_MAX_STRUCTURED_MESSAGE_LENGTH = 3500;
 var CHAT_MAX_NAME_LENGTH = 80;
+var CHAT_MAX_USERNAME_LENGTH = 60;
 var CHAT_MAX_PHONE_LENGTH = 30;
+var CHAT_MAX_WA_LABEL_LENGTH = 80;
+var CHAT_MAX_WA_MESSAGE_LENGTH = 1000;
 var CHAT_PREVIEW_LENGTH = 120;
+var CHAT_MSG_ENVELOPE_PREFIX = '[[ALBASMA_MSG_V1]]';
 var CHAT_VALID_STATUSES = { open: true, pending: true, closed: true };
+var CHAT_VALID_CUSTOMER_STATUSES = { active: true, suspended: true };
 var CHAT_HASH_REGEX = /^[a-f0-9]{64}$/;
+var CHAT_WA_DEFAULTS = {
+  complete_purchase: {
+    label: 'إتمام الطلب عبر واتساب',
+    message: 'مرحباً صيدلية البسمة، أود إتمام طلبي بعد التنسيق مع الصيدلي.',
+  },
+  contact_pharmacy: {
+    label: 'التواصل مع الصيدلية عبر واتساب',
+    message: 'مرحباً صيدلية البسمة، أود التواصل معكم للاستفسار.',
+  },
+  send_location: {
+    label: 'إرسال الموقع عبر واتساب',
+    message: 'مرحباً صيدلية البسمة، سأرسل لكم موقعي الآن لإتمام التوصيل.',
+  },
+};
 
 function ensureChatSheet_(ss, sheetName, expectedHeaders) {
   var sheet = ss.getSheetByName(sheetName);
@@ -2905,10 +2967,322 @@ function toSafeInt_(val) {
   return Math.floor(n);
 }
 
-function formatConversationPublic_(row) {
+function isSafeChatLinkPath_(val) {
+  var s = String(val === null || val === undefined ? '' : val).trim();
+  if (!s || s.length > 300) return false;
+  if (s.charAt(0) !== '/' || s.indexOf('//') === 0) return false;
+  if (/[\u0000-\u001F\u007F\s]/.test(s)) return false;
+  return true;
+}
+
+function isSafeChatImageUrl_(val) {
+  var s = String(val === null || val === undefined ? '' : val).trim();
+  if (!s) return '';
+  if (s.length > 2000) return '';
+  if (s.indexOf('//') === 0) return '';
+  if (/^https:\/\//i.test(s) || /^http:\/\//i.test(s) || s.charAt(0) === '/') {
+    return s;
+  }
+  return '';
+}
+
+function parseJsonArraySafe_(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return [];
+  var trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    var parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (ignoreErr) {
+    return [];
+  }
+}
+
+function parseConversationIdsJson_(raw) {
+  var arr = parseJsonArraySafe_(raw);
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < arr.length; i++) {
+    var id = String(arr[i] === null || arr[i] === undefined ? '' : arr[i]).trim();
+    if (!id || id.length > 120 || !SAFE_IDENTIFIER_PATTERN_.test(id)) continue;
+    if (seen[id]) continue;
+    seen[id] = true;
+    out.push(id);
+  }
+  return out;
+}
+
+function readSettingsRawMap_(ss) {
+  var map = {};
+  var sheet = ss.getSheetByName(SHEET_NAMES.SETTINGS);
+  if (!sheet) return map;
+  var rows = sheetToObjects(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    var k = String(rows[i].key || '').trim();
+    if (k) map[k] = rows[i].value;
+  }
+  return map;
+}
+
+function derivePromoTargetLinkPath_(targetType, targetValue) {
+  var t = String(targetType || '').trim().toLowerCase();
+  var v = String(targetValue || '').trim();
+  if (t === 'product' && v) return '/product/' + encodeURIComponent(v);
+  if (t === 'category' && v) return '/category/' + encodeURIComponent(v);
+  if (t === 'brand' && v) return '/brand/' + encodeURIComponent(v);
+  if (t === 'discounts') return '/discounts';
+  if (t === 'bundles') return '/bundles';
+  if (t === 'events') return '/events';
+  if (t === 'brands') return '/brands';
+  if (t === 'shop') return '/shop';
+  if (t === 'request') return '/request';
+  if (t === 'info') return '/info';
+  return '/offers';
+}
+
+function resolveChatAttachmentSnapshot_(ss, rawAttachment) {
+  if (!rawAttachment || typeof rawAttachment !== 'object' || Array.isArray(rawAttachment)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Invalid attachment payload.');
+  }
+  var type = String(rawAttachment.type || '').trim().toLowerCase();
+  var id = requireSafeIdentifier_(rawAttachment.id, 'attachment.id', 120);
+
+  if (type === 'product') {
+    var prodSheet = ss.getSheetByName(SHEET_NAMES.PRODUCTS);
+    if (!prodSheet) {
+      throw makeAppError_('NOT_FOUND', 'Attached product was not found.');
+    }
+    var prodRows = sheetToObjects(prodSheet);
+    var foundProd = null;
+    for (var i = 0; i < prodRows.length; i++) {
+      var pr = prodRows[i];
+      if (String(pr.id || '').trim() === id && isActiveFlag_(pr.active)) {
+        foundProd = pr;
+        break;
+      }
+    }
+    if (!foundProd) {
+      throw makeAppError_('NOT_FOUND', 'Attached product was not found.');
+    }
+    var rawPrice = Number(foundProd.price);
+    var safePrice = (isFinite(rawPrice) && rawPrice >= 0) ? Math.round(rawPrice * 100) / 100 : null;
+    return {
+      type: 'product',
+      id: id,
+      name: String(foundProd.name || id).trim().slice(0, 160),
+      description: String(foundProd.description || '').trim().slice(0, 240),
+      price: safePrice,
+      originalPrice: null,
+      imageUrl: isSafeChatImageUrl_(foundProd.imageUrl || foundProd.image || ''),
+      linkPath: '/product/' + encodeURIComponent(id),
+      discountLabel: '',
+    };
+  }
+
+  if (type === 'offer') {
+    // 1. Check dedicated Offers sheet (active records only)
+    var offerRows = readPublicOffers_(ss);
+    for (var oi = 0; oi < offerRows.length; oi++) {
+      var off = offerRows[oi];
+      if (String(off.id || '').trim() === id) {
+        var offPct = Number(off.discountPercent);
+        var offDiscountLabel = (isFinite(offPct) && offPct > 0) ? ('خصم ' + offPct + '%') : '';
+        return {
+          type: 'offer',
+          id: id,
+          name: String(off.titleAr || off.title || off.titleEn || id).trim().slice(0, 160),
+          description: String(off.descriptionAr || off.description || off.descriptionEn || '').trim().slice(0, 240),
+          price: null,
+          originalPrice: null,
+          imageUrl: isSafeChatImageUrl_(off.image || off.imageUrl || ''),
+          linkPath: '/offers',
+          discountLabel: offDiscountLabel,
+        };
+      }
+    }
+
+    // 2. Check Settings -> promotionsConfig and promoCarouselItems
+    var settingsMap = readSettingsRawMap_(ss);
+    var promotions = parseJsonArraySafe_(settingsMap.promotionsConfig);
+    for (var pi = 0; pi < promotions.length; pi++) {
+      var promo = promotions[pi];
+      if (!promo || typeof promo !== 'object') continue;
+      if (String(promo.id || '').trim() !== id) continue;
+      if (promo.active === false) continue;
+      var promoType = String(promo.type || '').trim().toLowerCase();
+      var promoLink = '/offers';
+      if (promoType === 'bundle') promoLink = '/bundles';
+      else if (
+        promoType === 'product_discount' ||
+        promoType === 'category_discount' ||
+        promoType === 'brand_discount' ||
+        promoType === 'group_discount' ||
+        promoType === 'min_order_discount'
+      ) {
+        promoLink = '/discounts';
+      }
+      var promoVal = Number(promo.discountValue);
+      var promoLabel = '';
+      if (isFinite(promoVal) && promoVal > 0) {
+        promoLabel = promo.discountType === 'fixed' ? ('خصم ' + promoVal + ' د.ل') : ('خصم ' + promoVal + '%');
+      }
+      return {
+        type: 'offer',
+        id: id,
+        name: String(promo.nameAr || promo.nameEn || promo.name || id).trim().slice(0, 160),
+        description: String(promo.descriptionAr || promo.descriptionEn || promo.description || '').trim().slice(0, 240),
+        price: (isFinite(Number(promo.bundlePrice)) && Number(promo.bundlePrice) > 0) ? Math.round(Number(promo.bundlePrice) * 100) / 100 : null,
+        originalPrice: null,
+        imageUrl: isSafeChatImageUrl_(promo.image || promo.imageUrl || ''),
+        linkPath: promoLink,
+        discountLabel: promoLabel,
+      };
+    }
+
+    var carouselItems = parseJsonArraySafe_(settingsMap.promoCarouselItems);
+    for (var ci = 0; ci < carouselItems.length; ci++) {
+      var cItem = carouselItems[ci];
+      if (!cItem || typeof cItem !== 'object') continue;
+      if (String(cItem.id || '').trim() !== id) continue;
+      if (cItem.visible === false) continue;
+      return {
+        type: 'offer',
+        id: id,
+        name: String(cItem.titleAr || cItem.titleEn || id).trim().slice(0, 160),
+        description: String(cItem.subtitleAr || cItem.subtitleEn || '').trim().slice(0, 240),
+        price: null,
+        originalPrice: null,
+        imageUrl: isSafeChatImageUrl_(cItem.imageUrl || ''),
+        linkPath: derivePromoTargetLinkPath_(cItem.targetType, cItem.targetValue),
+        discountLabel: '',
+      };
+    }
+
+    throw makeAppError_('NOT_FOUND', 'Attached offer was not found.');
+  }
+
+  throw makeAppError_('VALIDATION_ERROR', 'Unsupported attachment type.');
+}
+
+function validateWhatsAppAction_(rawAction) {
+  if (!rawAction || typeof rawAction !== 'object' || Array.isArray(rawAction)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Invalid WhatsApp action payload.');
+  }
+  var purpose = String(rawAction.purpose || '').trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(CHAT_WA_DEFAULTS, purpose)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Unsupported WhatsApp action purpose.');
+  }
+  var defaults = CHAT_WA_DEFAULTS[purpose];
+  var labelRaw = rawAction.label === undefined || rawAction.label === null ? '' : String(rawAction.label).trim();
+  var label = labelRaw ? sanitizeChatText_(labelRaw, 'whatsappAction.label', CHAT_MAX_WA_LABEL_LENGTH, 1) : defaults.label;
+  var msgRaw = rawAction.message === undefined || rawAction.message === null ? '' : String(rawAction.message).trim();
+  var message = msgRaw ? sanitizeChatText_(msgRaw, 'whatsappAction.message', CHAT_MAX_WA_MESSAGE_LENGTH, 1) : defaults.message;
+  return {
+    purpose: purpose,
+    label: label,
+    message: message,
+  };
+}
+
+function serializeChatEnvelope_(messageText, attachment, whatsappAction) {
+  var text = String(messageText || '');
+  if (!attachment && !whatsappAction) {
+    return text;
+  }
+  var envelopeObj = { text: text };
+  if (attachment) envelopeObj.attachment = attachment;
+  if (whatsappAction) envelopeObj.whatsappAction = whatsappAction;
+  var encoded = CHAT_MSG_ENVELOPE_PREFIX + JSON.stringify(envelopeObj);
+  if (encoded.length > CHAT_MAX_STRUCTURED_MESSAGE_LENGTH) {
+    throw makeAppError_('VALIDATION_ERROR', 'Structured message exceeds maximum allowed length.');
+  }
+  return encoded;
+}
+
+function parseChatEnvelope_(rawCellValue) {
+  var stripped = stripFormulaPrefix_(rawCellValue);
+  if (stripped.indexOf(CHAT_MSG_ENVELOPE_PREFIX) !== 0) {
+    return {
+      messageText: stripped,
+      attachment: null,
+      whatsappAction: null,
+    };
+  }
+  var jsonPart = stripped.slice(CHAT_MSG_ENVELOPE_PREFIX.length);
+  try {
+    var parsed = JSON.parse(jsonPart);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { messageText: stripped, attachment: null, whatsappAction: null };
+    }
+    var attachment = null;
+    if (parsed.attachment && typeof parsed.attachment === 'object' && !Array.isArray(parsed.attachment)) {
+      var a = parsed.attachment;
+      var aType = String(a.type || '').trim().toLowerCase();
+      var aId = String(a.id || '').trim();
+      var aLink = isSafeChatLinkPath_(a.linkPath) ? String(a.linkPath).trim() : '/offers';
+      if ((aType === 'product' || aType === 'offer') && aId) {
+        attachment = {
+          type: aType,
+          id: aId,
+          name: String(a.name || aId).trim().slice(0, 160),
+          description: String(a.description || '').trim().slice(0, 240),
+          price: (typeof a.price === 'number' && isFinite(a.price) && a.price >= 0) ? a.price : null,
+          originalPrice: (typeof a.originalPrice === 'number' && isFinite(a.originalPrice) && a.originalPrice >= 0) ? a.originalPrice : null,
+          imageUrl: isSafeChatImageUrl_(a.imageUrl),
+          linkPath: aLink,
+          discountLabel: String(a.discountLabel || '').trim().slice(0, 60),
+        };
+      }
+    }
+    var whatsappAction = null;
+    if (parsed.whatsappAction && typeof parsed.whatsappAction === 'object' && !Array.isArray(parsed.whatsappAction)) {
+      var w = parsed.whatsappAction;
+      var wPurpose = String(w.purpose || '').trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(CHAT_WA_DEFAULTS, wPurpose)) {
+        var defs = CHAT_WA_DEFAULTS[wPurpose];
+        whatsappAction = {
+          purpose: wPurpose,
+          label: String(w.label || defs.label).trim().slice(0, CHAT_MAX_WA_LABEL_LENGTH),
+          message: String(w.message || defs.message).trim().slice(0, CHAT_MAX_WA_MESSAGE_LENGTH),
+        };
+      }
+    }
+    return {
+      messageText: String(parsed.text === undefined || parsed.text === null ? '' : parsed.text),
+      attachment: attachment,
+      whatsappAction: whatsappAction,
+    };
+  } catch (ignoreParseErr) {
+    return {
+      messageText: stripped,
+      attachment: null,
+      whatsappAction: null,
+    };
+  }
+}
+
+function buildChatMessagePreview_(messageText, attachment, whatsappAction) {
+  var text = String(messageText || '').replace(/\s+/g, ' ').trim();
+  if (text) {
+    return text.length <= CHAT_PREVIEW_LENGTH ? text : text.slice(0, CHAT_PREVIEW_LENGTH - 1) + '…';
+  }
+  if (attachment && attachment.name) {
+    var prefix = attachment.type === 'product' ? 'منتج: ' : 'عرض: ';
+    var combined = prefix + attachment.name;
+    return combined.length <= CHAT_PREVIEW_LENGTH ? combined : combined.slice(0, CHAT_PREVIEW_LENGTH - 1) + '…';
+  }
+  if (whatsappAction && whatsappAction.label) {
+    var waCombined = 'واتساب: ' + whatsappAction.label;
+    return waCombined.length <= CHAT_PREVIEW_LENGTH ? waCombined : waCombined.slice(0, CHAT_PREVIEW_LENGTH - 1) + '…';
+  }
+  return '';
+}
+
+function formatConversationPublic_(row, customerMeta) {
   var status = String(row.status || 'pending').trim().toLowerCase();
   if (!CHAT_VALID_STATUSES[status]) status = 'pending';
-  return {
+  var base = {
     conversationId: String(row.conversationId || '').trim(),
     customerName: stripFormulaPrefix_(row.customerName).trim() || 'زائر الصيدلية',
     customerPhone: stripFormulaPrefix_(row.customerPhone).trim(),
@@ -2920,20 +3294,147 @@ function formatConversationPublic_(row) {
     unreadForAdmin: toSafeInt_(row.unreadForAdmin),
     unreadForCustomer: toSafeInt_(row.unreadForCustomer),
   };
+  if (customerMeta && customerMeta.customerId) {
+    base.customerId = customerMeta.customerId;
+    if (customerMeta.username) {
+      base.customerName = customerMeta.username;
+    }
+  }
+  return base;
 }
 
 function formatMessagePublic_(row) {
   var sender = String(row.senderType || 'customer').trim().toLowerCase();
   if (sender !== 'customer' && sender !== 'pharmacist') sender = 'customer';
+  var parsed = parseChatEnvelope_(row.messageText);
   return {
     messageId: String(row.messageId || '').trim(),
     conversationId: String(row.conversationId || '').trim(),
     senderType: sender,
-    messageText: stripFormulaPrefix_(row.messageText),
+    messageText: parsed.messageText,
+    attachment: parsed.attachment,
+    whatsappAction: parsed.whatsappAction,
     createdAt: String(row.createdAt || ''),
     readAt: String(row.readAt || ''),
     messageStatus: String(row.messageStatus || 'sent').trim(),
   };
+}
+
+function formatCustomerPublic_(row) {
+  var status = String(row.status || 'active').trim().toLowerCase();
+  if (!CHAT_VALID_CUSTOMER_STATUSES[status]) status = 'active';
+  return {
+    customerId: String(row.customerId || '').trim(),
+    username: stripFormulaPrefix_(row.username).trim(),
+    status: status,
+    conversationIds: parseConversationIdsJson_(row.conversationIdsJson),
+    createdAt: String(row.createdAt || ''),
+    updatedAt: String(row.updatedAt || ''),
+    lastSeenAt: String(row.lastSeenAt || ''),
+  };
+}
+
+function findCustomerRowById_(sheet, customerId) {
+  if (!sheet) return null;
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2 || lastCol < 1) return null;
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  var headers = values[0].map(function (h) {
+    return String(h === null || h === undefined ? '' : h).trim();
+  });
+  var idCol = headers.indexOf('customerId');
+  if (idCol < 0) return null;
+  for (var r = 1; r < values.length; r++) {
+    var rowId = String(values[r][idCol] === null || values[r][idCol] === undefined ? '' : values[r][idCol]).trim();
+    if (rowId === customerId) {
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        if (headers[c]) obj[headers[c]] = normalizeCellOutput_(values[r][c]);
+      }
+      return { rowNumber: r + 1, headers: headers, obj: obj };
+    }
+  }
+  return null;
+}
+
+function findCustomerRowByCredentialHash_(sheet, providedHash) {
+  if (!sheet || !CHAT_HASH_REGEX.test(providedHash)) return null;
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2 || lastCol < 1) return null;
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  var headers = values[0].map(function (h) {
+    return String(h === null || h === undefined ? '' : h).trim();
+  });
+  var hashCol = headers.indexOf('credentialHash');
+  if (hashCol < 0) return null;
+  for (var r = 1; r < values.length; r++) {
+    var storedHash = String(values[r][hashCol] === null || values[r][hashCol] === undefined ? '' : values[r][hashCol]).trim().toLowerCase();
+    if (storedHash && CHAT_HASH_REGEX.test(storedHash) && constantTimeEquals_(providedHash, storedHash)) {
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        if (headers[c]) obj[headers[c]] = normalizeCellOutput_(values[r][c]);
+      }
+      return { rowNumber: r + 1, headers: headers, obj: obj };
+    }
+  }
+  return null;
+}
+
+function writeCustomerRowPatch_(sheet, rowInfo, patch) {
+  var headers = rowInfo.headers;
+  var rowValues = sheet.getRange(rowInfo.rowNumber, 1, 1, headers.length).getValues()[0];
+  var keys = Object.keys(patch);
+  for (var i = 0; i < keys.length; i++) {
+    var key = keys[i];
+    var colIdx = headers.indexOf(key);
+    if (colIdx >= 0) {
+      rowValues[colIdx] = patch[key];
+      rowInfo.obj[key] = patch[key];
+    }
+  }
+  sheet.getRange(rowInfo.rowNumber, 1, 1, headers.length).setValues([rowValues]);
+}
+
+function buildCustomerIdByConversationMap_(ss) {
+  var map = {};
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) return map;
+  var rows = sheetToObjects(custSheet);
+  for (var i = 0; i < rows.length; i++) {
+    var cid = String(rows[i].customerId || '').trim();
+    if (!cid) continue;
+    var uname = stripFormulaPrefix_(rows[i].username).trim();
+    var convIds = parseConversationIdsJson_(rows[i].conversationIdsJson);
+    for (var j = 0; j < convIds.length; j++) {
+      map[convIds[j]] = { customerId: cid, username: uname };
+    }
+  }
+  return map;
+}
+
+function verifyCustomerOwnershipOrAccount_(ss, convRow, providedHash) {
+  if (!convRow) {
+    throw makeAppError_('NOT_FOUND', 'Conversation not found.');
+  }
+  var storedHash = String(convRow.obj.accessTokenHash || '').trim().toLowerCase();
+  if (storedHash && CHAT_HASH_REGEX.test(storedHash) && constantTimeEquals_(providedHash, storedHash)) {
+    return true;
+  }
+  // Check if providedHash belongs to an active CustomersStore account that owns this conversationId
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (custSheet) {
+    var custRow = findCustomerRowByCredentialHash_(custSheet, providedHash);
+    if (custRow && String(custRow.obj.status || 'active').trim().toLowerCase() === 'active') {
+      var targetConvId = String(convRow.obj.conversationId || '').trim();
+      var owned = parseConversationIdsJson_(custRow.obj.conversationIdsJson);
+      if (owned.indexOf(targetConvId) >= 0) {
+        return true;
+      }
+    }
+  }
+  throw makeAppError_('FORBIDDEN', 'Unauthorized access to this conversation.');
 }
 
 function findConversationRow_(sheet, conversationId) {
@@ -2997,15 +3498,38 @@ function createChatConversation_(ss, payload) {
   var msgSheet = ensureChatSheet_(ss, SHEET_NAMES.MESSAGES_STORE, MESSAGES_STORE_HEADERS);
 
   var conversationId = requireSafeIdentifier_(payload.conversationId, 'conversationId', 120);
+  var accessTokenHash = requireTokenHash_(payload.accessTokenHash);
+  var rawCustomerId = payload.customerId === undefined || payload.customerId === null ? '' : String(payload.customerId).trim();
+  var custSheet = null;
+  var custRow = null;
+  var customerMeta = null;
+
+  if (rawCustomerId) {
+    var safeCustomerId = requireSafeIdentifier_(rawCustomerId, 'customerId', 120);
+    custSheet = ensureChatSheet_(ss, SHEET_NAMES.CUSTOMERS_STORE, CUSTOMERS_STORE_HEADERS);
+    custRow = findCustomerRowById_(custSheet, safeCustomerId);
+    if (!custRow) {
+      throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+    }
+    var storedAccHash = String(custRow.obj.credentialHash || '').trim().toLowerCase();
+    var accStatus = String(custRow.obj.status || 'active').trim().toLowerCase();
+    if (accStatus !== 'active' || !CHAT_HASH_REGEX.test(storedAccHash) || !constantTimeEquals_(accessTokenHash, storedAccHash)) {
+      throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+    }
+    customerMeta = {
+      customerId: safeCustomerId,
+      username: stripFormulaPrefix_(custRow.obj.username).trim(),
+    };
+  }
+
   var rawName = payload.customerName === undefined || payload.customerName === null ? '' : String(payload.customerName).trim();
   var customerName = rawName
     ? sanitizeChatText_(rawName, 'customerName', CHAT_MAX_NAME_LENGTH, 1)
-    : 'زائر الصيدلية';
+    : ((customerMeta && customerMeta.username) ? customerMeta.username : 'زائر الصيدلية');
   var rawPhone = payload.customerPhone === undefined || payload.customerPhone === null ? '' : String(payload.customerPhone).trim();
   var customerPhone = rawPhone
     ? sanitizeChatText_(rawPhone, 'customerPhone', CHAT_MAX_PHONE_LENGTH, 6)
     : '';
-  var accessTokenHash = requireTokenHash_(payload.accessTokenHash);
 
   var existing = findConversationRow_(convSheet, conversationId);
   if (existing) {
@@ -3016,10 +3540,15 @@ function createChatConversation_(ss, payload) {
   if (payload.initialMessage !== undefined && payload.initialMessage !== null && String(payload.initialMessage).trim() !== '') {
     initialMsgText = sanitizeChatText_(payload.initialMessage, 'initialMessage', CHAT_MAX_MESSAGE_LENGTH, 1);
   }
+  var initialAttachment = null;
+  if (payload.initialAttachment !== undefined && payload.initialAttachment !== null) {
+    initialAttachment = resolveChatAttachmentSnapshot_(ss, payload.initialAttachment);
+  }
 
+  var hasInitialContent = Boolean(initialMsgText || initialAttachment);
   var nowIso = new Date().toISOString();
-  var preview = initialMsgText ? buildMessagePreview_(initialMsgText) : '';
-  var unreadForAdmin = initialMsgText ? 1 : 0;
+  var preview = hasInitialContent ? buildChatMessagePreview_(initialMsgText, initialAttachment, null) : '';
+  var unreadForAdmin = hasInitialContent ? 1 : 0;
 
   var convValues = [
     conversationId,
@@ -3029,22 +3558,35 @@ function createChatConversation_(ss, payload) {
     'pending',
     nowIso,
     nowIso,
-    initialMsgText ? nowIso : '',
+    hasInitialContent ? nowIso : '',
     sanitizeFormulaText_(preview),
     unreadForAdmin,
     0,
   ];
   convSheet.appendRow(convValues);
 
+  if (custSheet && custRow) {
+    var ownedIds = parseConversationIdsJson_(custRow.obj.conversationIdsJson);
+    if (ownedIds.indexOf(conversationId) === -1) {
+      ownedIds.push(conversationId);
+    }
+    writeCustomerRowPatch_(custSheet, custRow, {
+      conversationIdsJson: JSON.stringify(ownedIds),
+      updatedAt: nowIso,
+      lastSeenAt: nowIso,
+    });
+  }
+
   var initialMessageObj = null;
-  if (initialMsgText) {
+  if (hasInitialContent) {
     var clientMsgId = payload.clientMessageId ? requireSafeIdentifier_(payload.clientMessageId, 'clientMessageId', 120) : '';
     var msgId = clientMsgId ? 'msg-c-' + clientMsgId : 'msg-' + Utilities.getUuid().replace(/-/g, '').slice(0, 20);
+    var encodedInitial = serializeChatEnvelope_(initialMsgText, initialAttachment, null);
     msgSheet.appendRow([
       msgId,
       conversationId,
       'customer',
-      sanitizeFormulaText_(initialMsgText),
+      sanitizeFormulaText_(encodedInitial),
       nowIso,
       '',
       'sent',
@@ -3054,6 +3596,8 @@ function createChatConversation_(ss, payload) {
       conversationId: conversationId,
       senderType: 'customer',
       messageText: initialMsgText,
+      attachment: initialAttachment,
+      whatsappAction: null,
       createdAt: nowIso,
       readAt: '',
       messageStatus: 'sent',
@@ -3068,11 +3612,11 @@ function createChatConversation_(ss, payload) {
       status: 'pending',
       createdAt: nowIso,
       updatedAt: nowIso,
-      lastMessageAt: initialMsgText ? nowIso : '',
+      lastMessageAt: hasInitialContent ? nowIso : '',
       lastMessagePreview: preview,
       unreadForAdmin: unreadForAdmin,
       unreadForCustomer: 0,
-    }),
+    }, customerMeta),
     initialMessage: initialMessageObj,
   };
 }
@@ -3168,10 +3712,28 @@ function sendChatMessage_(ss, payload, senderType) {
 
   if (senderType === 'customer') {
     var providedHash = requireTokenHash_(payload.accessTokenHash);
-    verifyConversationOwnership_(rowInfo, providedHash);
+    verifyCustomerOwnershipOrAccount_(ss, rowInfo, providedHash);
+    if (payload.whatsappAction !== undefined && payload.whatsappAction !== null) {
+      throw makeAppError_('FORBIDDEN', 'Only pharmacists can send WhatsApp action buttons.');
+    }
   }
 
-  var messageText = sanitizeChatText_(payload.messageText, 'messageText', CHAT_MAX_MESSAGE_LENGTH, 1);
+  var rawMsgText = payload.messageText === undefined || payload.messageText === null ? '' : String(payload.messageText).trim();
+  var messageText = rawMsgText
+    ? sanitizeChatText_(rawMsgText, 'messageText', CHAT_MAX_MESSAGE_LENGTH, 1)
+    : '';
+  var attachment = null;
+  if (payload.attachment !== undefined && payload.attachment !== null) {
+    attachment = resolveChatAttachmentSnapshot_(ss, payload.attachment);
+  }
+  var whatsappAction = null;
+  if (senderType === 'pharmacist' && payload.whatsappAction !== undefined && payload.whatsappAction !== null) {
+    whatsappAction = validateWhatsAppAction_(payload.whatsappAction);
+  }
+  if (!messageText && !attachment && !whatsappAction) {
+    throw makeAppError_('VALIDATION_ERROR', 'Message text, attachment, or WhatsApp action is required.');
+  }
+
   var clientMsgId = payload.clientMessageId ? requireSafeIdentifier_(payload.clientMessageId, 'clientMessageId', 120) : '';
   var prefix = senderType === 'customer' ? 'msg-c-' : 'msg-p-';
   var msgId = clientMsgId ? prefix + clientMsgId : prefix + Utilities.getUuid().replace(/-/g, '').slice(0, 20);
@@ -3190,12 +3752,13 @@ function sendChatMessage_(ss, payload, senderType) {
   }
 
   var nowIso = new Date().toISOString();
-  var preview = buildMessagePreview_(messageText);
+  var preview = buildChatMessagePreview_(messageText, attachment, whatsappAction);
+  var encodedBody = serializeChatEnvelope_(messageText, attachment, whatsappAction);
   msgSheet.appendRow([
     msgId,
     conversationId,
     senderType,
-    sanitizeFormulaText_(messageText),
+    sanitizeFormulaText_(encodedBody),
     nowIso,
     '',
     'sent',
@@ -3224,6 +3787,8 @@ function sendChatMessage_(ss, payload, senderType) {
       conversationId: conversationId,
       senderType: senderType,
       messageText: messageText,
+      attachment: attachment,
+      whatsappAction: whatsappAction,
       createdAt: nowIso,
       readAt: '',
       messageStatus: 'sent',
@@ -3246,7 +3811,7 @@ function getChatMessages_(ss, payload, viewerRole) {
 
   if (viewerRole === 'customer') {
     var providedHash = requireTokenHash_(payload.accessTokenHash);
-    verifyConversationOwnership_(rowInfo, providedHash);
+    verifyCustomerOwnershipOrAccount_(ss, rowInfo, providedHash);
   }
 
   var msgSheet = ss.getSheetByName(SHEET_NAMES.MESSAGES_STORE);
@@ -3294,7 +3859,7 @@ function markChatRead_(ss, payload, readerRole) {
 
   if (readerRole === 'customer') {
     var providedHash = requireTokenHash_(payload.accessTokenHash);
-    verifyConversationOwnership_(rowInfo, providedHash);
+    verifyCustomerOwnershipOrAccount_(ss, rowInfo, providedHash);
   }
 
   var targetSender = readerRole === 'customer' ? 'pharmacist' : 'customer';
@@ -3359,24 +3924,39 @@ function adminListChatConversations_(ss, payload) {
   }
 
   var statusFilter = String(payload.status || '').trim().toLowerCase();
+  var customerIdFilter = String(payload.customerId || '').trim();
   var search = String(payload.search || '').trim().toLowerCase();
   var limit = Math.max(1, Math.min(200, toSafeInt_(payload.limit) || 100));
   var offset = toSafeInt_(payload.offset);
 
+  var customerMetaMap = buildCustomerIdByConversationMap_(ss);
   var rows = sheetToObjects(convSheet);
   var totalUnreadAdmin = 0;
   var statusCounts = { open: 0, pending: 0, closed: 0 };
   var filtered = [];
 
   for (var i = 0; i < rows.length; i++) {
-    var conv = formatConversationPublic_(rows[i]);
+    var rawConvId = String(rows[i].conversationId || '').trim();
+    var meta = rawConvId ? customerMetaMap[rawConvId] : null;
+    var conv = formatConversationPublic_(rows[i], meta);
     if (!conv.conversationId) continue;
     totalUnreadAdmin += conv.unreadForAdmin;
     statusCounts[conv.status] = (statusCounts[conv.status] || 0) + 1;
 
+    if (customerIdFilter && conv.customerId !== customerIdFilter) continue;
     if (statusFilter && statusFilter !== 'all' && conv.status !== statusFilter) continue;
     if (search) {
-      var hay = (conv.customerName + ' ' + conv.customerPhone + ' ' + conv.lastMessagePreview + ' ' + conv.conversationId).toLowerCase();
+      var hay = (
+        conv.customerName +
+        ' ' +
+        conv.customerPhone +
+        ' ' +
+        (conv.customerId || '') +
+        ' ' +
+        conv.lastMessagePreview +
+        ' ' +
+        conv.conversationId
+      ).toLowerCase();
       if (hay.indexOf(search) === -1) continue;
     }
     filtered.push(conv);
@@ -3419,8 +3999,293 @@ function adminSetChatStatus_(ss, payload) {
     updatedAt: nowIso,
   });
 
+  var customerMetaMap = buildCustomerIdByConversationMap_(ss);
   return {
-    conversation: formatConversationPublic_(rowInfo.obj),
+    conversation: formatConversationPublic_(rowInfo.obj, customerMetaMap[conversationId] || null),
   };
 }
+
+/* ============================================================================
+ * Permanent Customer Account Operations (CustomersStore)
+ * - Strictly stores SHA-256 credentialHash (never plaintext credential).
+ * - Never exposes credentialHash in any API response.
+ * ========================================================================== */
+
+function listAccountConversations_(ss, custObj) {
+  var convSheet = ss.getSheetByName(SHEET_NAMES.CONVERSATIONS_STORE);
+  if (!convSheet) return [];
+  var customerId = String(custObj.customerId || '').trim();
+  var username = stripFormulaPrefix_(custObj.username).trim();
+  var ownedIds = parseConversationIdsJson_(custObj.conversationIdsJson);
+  var ownedMap = {};
+  for (var oi = 0; oi < ownedIds.length; oi++) ownedMap[ownedIds[oi]] = true;
+  var storedHash = String(custObj.credentialHash || '').trim().toLowerCase();
+
+  var rows = sheetToObjects(convSheet);
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var cid = String(row.conversationId || '').trim();
+    if (!cid) continue;
+    var rowHash = String(row.accessTokenHash || '').trim().toLowerCase();
+    var matches = Boolean(
+      ownedMap[cid] ||
+      (storedHash && CHAT_HASH_REGEX.test(storedHash) && rowHash && CHAT_HASH_REGEX.test(rowHash) && constantTimeEquals_(storedHash, rowHash))
+    );
+    if (!matches) continue;
+    out.push(formatConversationPublic_(row, { customerId: customerId, username: username }));
+  }
+  out.sort(function (a, b) {
+    return String(b.lastMessageAt || b.updatedAt || b.createdAt).localeCompare(
+      String(a.lastMessageAt || a.updatedAt || a.createdAt)
+    );
+  });
+  return out;
+}
+
+function createCustomerAccount_(ss, payload) {
+  var custSheet = ensureChatSheet_(ss, SHEET_NAMES.CUSTOMERS_STORE, CUSTOMERS_STORE_HEADERS);
+  var customerId = requireSafeIdentifier_(payload.customerId, 'customerId', 120);
+  var credentialHash = requireTokenHash_(payload.credentialHash);
+  var rawUsername = payload.username === undefined || payload.username === null ? '' : String(payload.username).trim();
+  var username = rawUsername
+    ? sanitizeChatText_(rawUsername, 'username', CHAT_MAX_USERNAME_LENGTH, 1)
+    : '';
+
+  var existing = findCustomerRowById_(custSheet, customerId);
+  if (existing) {
+    throw makeAppError_('CONFLICT', 'Customer account ID already exists.');
+  }
+  var nowIso = new Date().toISOString();
+  custSheet.appendRow([
+    customerId,
+    sanitizeFormulaText_(username),
+    credentialHash,
+    'active',
+    '[]',
+    nowIso,
+    nowIso,
+    nowIso,
+  ]);
+
+  return {
+    customer: formatCustomerPublic_({
+      customerId: customerId,
+      username: username,
+      status: 'active',
+      conversationIdsJson: '[]',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastSeenAt: nowIso,
+    }),
+    conversations: [],
+  };
+}
+
+function getCustomerAccount_(ss, payload) {
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+  var credentialHash = requireTokenHash_(payload.credentialHash);
+  var custRow = findCustomerRowByCredentialHash_(custSheet, credentialHash);
+  if (!custRow || String(custRow.obj.status || 'active').trim().toLowerCase() !== 'active') {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+  return {
+    customer: formatCustomerPublic_(custRow.obj),
+    conversations: listAccountConversations_(ss, custRow.obj),
+  };
+}
+
+function updateCustomerUsername_(ss, payload) {
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+  var credentialHash = requireTokenHash_(payload.credentialHash);
+  var custRow = findCustomerRowByCredentialHash_(custSheet, credentialHash);
+  if (!custRow || String(custRow.obj.status || 'active').trim().toLowerCase() !== 'active') {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+  var rawUsername = payload.username === undefined || payload.username === null ? '' : String(payload.username).trim();
+  var username = rawUsername
+    ? sanitizeChatText_(rawUsername, 'username', CHAT_MAX_USERNAME_LENGTH, 1)
+    : '';
+  var nowIso = new Date().toISOString();
+
+  writeCustomerRowPatch_(custSheet, custRow, {
+    username: sanitizeFormulaText_(username),
+    updatedAt: nowIso,
+    lastSeenAt: nowIso,
+  });
+
+  // Sync display name on owned conversations for the pharmacist inbox
+  var convSheet = ss.getSheetByName(SHEET_NAMES.CONVERSATIONS_STORE);
+  if (convSheet) {
+    var ownedIds = parseConversationIdsJson_(custRow.obj.conversationIdsJson);
+    var displayName = username || 'زائر الصيدلية';
+    for (var i = 0; i < ownedIds.length; i++) {
+      var convRow = findConversationRow_(convSheet, ownedIds[i]);
+      if (convRow) {
+        writeConversationRowPatch_(convSheet, convRow, {
+          customerName: sanitizeFormulaText_(displayName),
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
+  return {
+    customer: formatCustomerPublic_(custRow.obj),
+    conversations: listAccountConversations_(ss, custRow.obj),
+  };
+}
+
+function verifyCustomerAccount_(ss, payload) {
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    throw makeAppError_('FORBIDDEN', 'Invalid recovery credentials.');
+  }
+  var customerId = requireSafeIdentifier_(payload.customerId, 'customerId', 120);
+  var credentialHash = requireTokenHash_(payload.credentialHash);
+  var custRow = findCustomerRowById_(custSheet, customerId);
+  if (!custRow) {
+    throw makeAppError_('FORBIDDEN', 'Invalid recovery credentials.');
+  }
+  var storedHash = String(custRow.obj.credentialHash || '').trim().toLowerCase();
+  var status = String(custRow.obj.status || 'active').trim().toLowerCase();
+  if (status !== 'active' || !CHAT_HASH_REGEX.test(storedHash) || !constantTimeEquals_(credentialHash, storedHash)) {
+    throw makeAppError_('FORBIDDEN', 'Invalid recovery credentials.');
+  }
+  return {
+    customer: formatCustomerPublic_(custRow.obj),
+    conversations: listAccountConversations_(ss, custRow.obj),
+  };
+}
+
+function linkLegacyConversation_(ss, payload) {
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+  var accountHash = requireTokenHash_(payload.credentialHash);
+  var custRow = findCustomerRowByCredentialHash_(custSheet, accountHash);
+  if (!custRow || String(custRow.obj.status || 'active').trim().toLowerCase() !== 'active') {
+    throw makeAppError_('FORBIDDEN', 'Invalid customer account credentials.');
+  }
+
+  var convSheet = ss.getSheetByName(SHEET_NAMES.CONVERSATIONS_STORE);
+  if (!convSheet) {
+    throw makeAppError_('NOT_FOUND', 'Conversation not found.');
+  }
+  var conversationId = requireSafeIdentifier_(payload.conversationId, 'conversationId', 120);
+  var legacyHash = requireTokenHash_(payload.legacyAccessTokenHash);
+  var convRow = findConversationRow_(convSheet, conversationId);
+  if (!convRow) {
+    throw makeAppError_('NOT_FOUND', 'Conversation not found.');
+  }
+  var convStoredHash = String(convRow.obj.accessTokenHash || '').trim().toLowerCase();
+  var ownsByLegacy = Boolean(convStoredHash && CHAT_HASH_REGEX.test(convStoredHash) && constantTimeEquals_(legacyHash, convStoredHash));
+  var ownsByAccount = Boolean(convStoredHash && CHAT_HASH_REGEX.test(convStoredHash) && constantTimeEquals_(accountHash, convStoredHash));
+  if (!ownsByLegacy && !ownsByAccount) {
+    throw makeAppError_('FORBIDDEN', 'Unauthorized access to this conversation.');
+  }
+
+  var ownedIds = parseConversationIdsJson_(custRow.obj.conversationIdsJson);
+  var alreadyLinked = ownedIds.indexOf(conversationId) >= 0;
+  var nowIso = new Date().toISOString();
+  if (!alreadyLinked) {
+    ownedIds.push(conversationId);
+    writeCustomerRowPatch_(custSheet, custRow, {
+      conversationIdsJson: JSON.stringify(ownedIds),
+      updatedAt: nowIso,
+      lastSeenAt: nowIso,
+    });
+  }
+
+  var username = stripFormulaPrefix_(custRow.obj.username).trim();
+  if (username && stripFormulaPrefix_(convRow.obj.customerName).trim() === 'زائر الصيدلية') {
+    writeConversationRowPatch_(convSheet, convRow, {
+      customerName: sanitizeFormulaText_(username),
+      updatedAt: nowIso,
+    });
+  }
+
+  return {
+    linked: true,
+    alreadyLinked: alreadyLinked,
+    customer: formatCustomerPublic_(custRow.obj),
+    conversation: formatConversationPublic_(convRow.obj, {
+      customerId: String(custRow.obj.customerId || '').trim(),
+      username: username,
+    }),
+  };
+}
+
+function adminListCustomers_(ss, payload) {
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    return { customers: [], totalCount: 0 };
+  }
+  var search = String(payload.search || '').trim().toLowerCase();
+  var limit = Math.max(1, Math.min(200, toSafeInt_(payload.limit) || 100));
+  var offset = toSafeInt_(payload.offset);
+
+  var convById = {};
+  var convSheet = ss.getSheetByName(SHEET_NAMES.CONVERSATIONS_STORE);
+  if (convSheet) {
+    var convRows = sheetToObjects(convSheet);
+    for (var ci = 0; ci < convRows.length; ci++) {
+      var cid = String(convRows[ci].conversationId || '').trim();
+      if (cid) convById[cid] = convRows[ci];
+    }
+  }
+
+  var rows = sheetToObjects(custSheet);
+  var filtered = [];
+  for (var i = 0; i < rows.length; i++) {
+    var pub = formatCustomerPublic_(rows[i]);
+    if (!pub.customerId) continue;
+    var unreadForAdmin = 0;
+    var lastMessageAt = '';
+    var validConvCount = 0;
+    for (var j = 0; j < pub.conversationIds.length; j++) {
+      var cRow = convById[pub.conversationIds[j]];
+      if (!cRow) continue;
+      validConvCount += 1;
+      unreadForAdmin += toSafeInt_(cRow.unreadForAdmin);
+      var cLast = String(cRow.lastMessageAt || cRow.updatedAt || cRow.createdAt || '');
+      if (cLast && cLast > lastMessageAt) lastMessageAt = cLast;
+    }
+    if (search) {
+      var hay = (pub.customerId + ' ' + pub.username + ' ' + pub.conversationIds.join(' ')).toLowerCase();
+      if (hay.indexOf(search) === -1) continue;
+    }
+    filtered.push({
+      customerId: pub.customerId,
+      username: pub.username,
+      status: pub.status,
+      conversationIds: pub.conversationIds,
+      conversationCount: validConvCount,
+      unreadForAdmin: unreadForAdmin,
+      lastMessageAt: lastMessageAt,
+      createdAt: pub.createdAt,
+      updatedAt: pub.updatedAt,
+      lastSeenAt: pub.lastSeenAt,
+    });
+  }
+
+  filtered.sort(function (a, b) {
+    return String(b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt).localeCompare(
+      String(a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt)
+    );
+  });
+
+  return {
+    customers: filtered.slice(offset, offset + limit),
+    totalCount: filtered.length,
+  };
+}
+
 

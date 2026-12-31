@@ -1,21 +1,68 @@
 import { ApiClientError, apiRequest } from './apiClient';
 import type {
+  AdminChatCustomersList,
   AdminChatInbox,
+  ChatAccountSessionPointer,
+  ChatAttachmentRef,
   ChatConversation,
   ChatConversationStatus,
+  ChatCustomerAccount,
   ChatMessage,
   ChatMessagesPage,
   ChatSessionPointer,
+  ChatWhatsAppActionInput,
 } from '../types/pharmacy';
 
 /**
- * Lightweight device pointer store ONLY.
- * Stores conversation IDs and private access tokens so a customer can reopen
- * their persistent Google Sheets conversations after closing the website.
+ * Lightweight device pointer stores ONLY.
+ * Stores permanent customer account credentials (and legacy conversation IDs)
+ * so customers return seamlessly without losing their account or conversations.
  * Message history is NEVER stored in localStorage as the source of truth.
  */
 const CHAT_SESSIONS_KEY = 'albasma_chat_sessions_v1';
+const CHAT_ACCOUNT_KEY = 'albasma_chat_account_v1';
 const MAX_SAVED_SESSIONS = 25;
+
+export function loadSavedChatAccount(): ChatAccountSessionPointer | null {
+  try {
+    const raw = window.localStorage.getItem(CHAT_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ChatAccountSessionPointer>;
+    if (
+      parsed &&
+      typeof parsed.customerId === 'string' &&
+      parsed.customerId.length > 0 &&
+      typeof parsed.accessToken === 'string' &&
+      parsed.accessToken.length >= 32
+    ) {
+      return {
+        customerId: parsed.customerId,
+        accessToken: parsed.accessToken,
+        username: typeof parsed.username === 'string' ? parsed.username : '',
+        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveChatAccountPointer(pointer: ChatAccountSessionPointer): void {
+  try {
+    window.localStorage.setItem(CHAT_ACCOUNT_KEY, JSON.stringify(pointer));
+  } catch {
+    // Ignore blocked/quota storage errors cleanly
+  }
+}
+
+export function clearChatAccountPointer(): void {
+  try {
+    window.localStorage.removeItem(CHAT_ACCOUNT_KEY);
+  } catch {
+    // Ignore
+  }
+}
 
 export function loadSavedChatSessions(): ChatSessionPointer[] {
   try {
@@ -81,7 +128,7 @@ export function formatRecoveryCode(conversationId: string, accessToken: string):
 async function customerChatFetch<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST';
+    method?: 'GET' | 'POST' | 'PATCH';
     accessToken?: string;
     body?: unknown;
     signal?: AbortSignal;
@@ -145,22 +192,93 @@ async function customerChatFetch<T>(
   return parsed.data as T;
 }
 
+/* ---------------- Permanent Customer Account API ---------------- */
+
+export async function createCustomerAccount(username = ''): Promise<{
+  customer: ChatCustomerAccount;
+  conversations: ChatConversation[];
+  accessToken: string;
+  recoveryCode: string;
+}> {
+  return customerChatFetch('/api/chat/accounts', {
+    method: 'POST',
+    body: username.trim() ? { username: username.trim() } : {},
+  });
+}
+
+export async function fetchCustomerAccount(accessToken: string): Promise<{
+  customer: ChatCustomerAccount;
+  conversations: ChatConversation[];
+}> {
+  return customerChatFetch('/api/chat/account', {
+    method: 'GET',
+    accessToken,
+  });
+}
+
+export async function updateCustomerAccountUsername(
+  accessToken: string,
+  username: string,
+): Promise<{
+  customer: ChatCustomerAccount;
+  conversations: ChatConversation[];
+}> {
+  return customerChatFetch('/api/chat/account', {
+    method: 'PATCH',
+    accessToken,
+    body: { username },
+  });
+}
+
+export async function recoverCustomerAccount(recoveryCode: string): Promise<{
+  customer: ChatCustomerAccount;
+  conversations: ChatConversation[];
+  accessToken: string;
+  recoveryCode: string;
+}> {
+  return customerChatFetch('/api/chat/accounts/recover', {
+    method: 'POST',
+    body: { recoveryCode },
+  });
+}
+
+export async function linkLegacyConversationToAccount(
+  accountAccessToken: string,
+  conversationId: string,
+  legacyAccessToken: string,
+): Promise<{
+  linked: boolean;
+  alreadyLinked: boolean;
+  customer: ChatCustomerAccount;
+  conversation: ChatConversation;
+}> {
+  return customerChatFetch('/api/chat/account/link-conversation', {
+    method: 'POST',
+    accessToken: accountAccessToken,
+    body: { conversationId, legacyAccessToken },
+  });
+}
+
 /* ---------------- Customer Chat API ---------------- */
 
 export async function createCustomerConversation(input: {
   customerName?: string;
   customerPhone?: string;
   initialMessage?: string;
+  initialAttachment?: ChatAttachmentRef;
   clientMessageId?: string;
+  accountAccessToken?: string;
 } = {}): Promise<{
   conversation: ChatConversation;
   initialMessage: ChatMessage | null;
   accessToken: string;
   recoveryCode: string;
 }> {
+  const { accountAccessToken, ...body } = input;
   return customerChatFetch('/api/chat/conversations', {
     method: 'POST',
-    body: input,
+    accessToken: accountAccessToken,
+    body,
   });
 }
 
@@ -209,7 +327,11 @@ export async function fetchCustomerMessages(
 export async function sendCustomerChatMessage(
   conversationId: string,
   accessToken: string,
-  input: { messageText: string; clientMessageId: string },
+  input: {
+    messageText?: string;
+    attachment?: ChatAttachmentRef;
+    clientMessageId: string;
+  },
 ): Promise<{
   message: ChatMessage;
   conversation: ChatConversation;
@@ -242,6 +364,7 @@ export async function markCustomerConversationRead(
 
 export async function fetchAdminChatInbox(options?: {
   status?: ChatConversationStatus | 'all';
+  customerId?: string;
   search?: string;
   limit?: number;
   offset?: number;
@@ -249,6 +372,7 @@ export async function fetchAdminChatInbox(options?: {
 }): Promise<AdminChatInbox> {
   const params = new URLSearchParams();
   if (options?.status && options.status !== 'all') params.set('status', options.status);
+  if (options?.customerId?.trim()) params.set('customerId', options.customerId.trim());
   if (options?.search?.trim()) params.set('search', options.search.trim());
   if (options?.limit) params.set('limit', String(options.limit));
   if (options?.offset) params.set('offset', String(options.offset));
@@ -285,9 +409,32 @@ export async function fetchAdminChatMessages(
   return res.data;
 }
 
+export async function fetchAdminChatCustomers(options?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<AdminChatCustomersList> {
+  const params = new URLSearchParams();
+  if (options?.search?.trim()) params.set('search', options.search.trim());
+  if (options?.limit) params.set('limit', String(options.limit));
+  if (options?.offset) params.set('offset', String(options.offset));
+  const qs = params.toString();
+  const res = await apiRequest<AdminChatCustomersList>(
+    `/api/admin/chat/customers${qs ? `?${qs}` : ''}`,
+    { method: 'GET', signal: options?.signal },
+  );
+  return res.data || { customers: [], totalCount: 0 };
+}
+
 export async function sendAdminChatReply(
   conversationId: string,
-  input: { messageText: string; clientMessageId: string },
+  input: {
+    messageText?: string;
+    attachment?: ChatAttachmentRef;
+    whatsappAction?: ChatWhatsAppActionInput;
+    clientMessageId: string;
+  },
 ): Promise<{
   message: ChatMessage;
   conversation: ChatConversation;

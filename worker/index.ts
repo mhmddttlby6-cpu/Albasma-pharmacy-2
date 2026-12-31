@@ -7,6 +7,7 @@ import {
   extractChatToken,
   generateChatAccessToken,
   generateConversationId,
+  generateCustomerId,
   getAuthConfigStatus,
   isChatCreateRateLimited,
   isChatMessageRateLimited,
@@ -37,6 +38,7 @@ import type {
 import {
   asRecord,
   parseChatRecoveryCode,
+  parseCustomerRecoveryCode,
   requireSafeId,
   requireStrictBoolean,
   ValidationError,
@@ -46,7 +48,9 @@ import {
   validateChatMessagePayload,
   validateChatPagination,
   validateChatStatus,
+  validateChatUsername,
   validateCreateChatConversationPayload,
+  validateLinkLegacyConversationPayload,
   validateMediaEntityType,
   validateMediaUploadPayload,
   validateOfferPayload,
@@ -478,12 +482,27 @@ function mapChatUpstreamResponse(upstream: AppsScriptResponseBody): Response {
       ? rawMsg
       : rawMsg.toLowerCase().includes('phone')
       ? 'رقم الهاتف المدخل غير صالح.'
+      : rawMsg.toLowerCase().includes('username')
+      ? 'اسم المستخدم غير صالح أو يتجاوز الطول المسموح.'
+      : rawMsg.toLowerCase().includes('attachment')
+      ? 'بيانات المنتج أو العرض المرفق غير صالحة.'
+      : rawMsg.toLowerCase().includes('whatsapp')
+      ? 'إعدادات زر واتساب غير صالحة.'
       : rawMsg.toLowerCase().includes('message')
       ? 'نص الرسالة غير صالح أو يتجاوز الحد المسموح.'
       : rawMsg.toLowerCase().includes('name')
       ? 'الاسم المدخل غير صالح أو يتجاوز الطول المسموح.'
       : 'يرجى التحقق من صحة البيانات المدخلة والمحاولة مجدداً.';
     return errorResponse(status, errCode, localized);
+  }
+  if (errCode === 'NOT_FOUND' && upstream.error?.message) {
+    const lower = upstream.error.message.toLowerCase();
+    if (lower.includes('product')) {
+      return errorResponse(status, errCode, 'المنتج المرفق غير موجود أو غير متاح حالياً.');
+    }
+    if (lower.includes('offer')) {
+      return errorResponse(status, errCode, 'العرض المرفق غير موجود أو لم يعد متاحاً.');
+    }
   }
 
   const message =
@@ -912,12 +931,31 @@ async function handleAdminApiRequest(
   }
 
   // 12. Persistent Customer–Pharmacist Chat Admin Inbox (session + CSRF required)
+  if (pathname === '/api/admin/chat/customers') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const search = (url.searchParams.get('search') || '').trim().slice(0, 120);
+    const rawLimit = Number(url.searchParams.get('limit') || '100');
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 100;
+    const rawOffset = Number(url.searchParams.get('offset') || '0');
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'adminListCustomers',
+        payload: { search, limit, offset },
+      }),
+    );
+  }
+
   if (pathname === '/api/admin/chat/conversations') {
     if (method !== 'GET') {
       return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
     }
     const statusParam = (url.searchParams.get('status') || '').trim().toLowerCase();
     const status = statusParam === 'open' || statusParam === 'pending' || statusParam === 'closed' ? statusParam : '';
+    const customerId = (url.searchParams.get('customerId') || '').trim().slice(0, 120);
     const search = (url.searchParams.get('search') || '').trim().slice(0, 120);
     const rawLimit = Number(url.searchParams.get('limit') || '100');
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 100;
@@ -927,7 +965,7 @@ async function handleAdminApiRequest(
       await callAppsScriptPost(env, {
         section: 'chat',
         op: 'adminListConversations',
-        payload: { status, search, limit, offset },
+        payload: { status, customerId, search, limit, offset },
       }),
     );
   }
@@ -946,7 +984,9 @@ async function handleAdminApiRequest(
       );
     }
     if (method === 'POST') {
-      const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384));
+      const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384), {
+        allowWhatsAppAction: true,
+      });
       const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(env, {
         section: 'chat',
         op: 'adminSendReply',
@@ -954,6 +994,8 @@ async function handleAdminApiRequest(
           conversationId,
           messageText: payload.messageText,
           clientMessageId: payload.clientMessageId,
+          attachment: payload.attachment,
+          whatsappAction: payload.whatsappAction,
         },
       });
       if (!upstream.ok) return mapAdminUpstreamResponse(upstream);
@@ -1013,7 +1055,159 @@ async function handleCustomerChatRequest(
     }
   }
 
-  // POST /api/chat/conversations — create a new anonymous or named conversation + generate 256-bit random access token
+  // POST /api/chat/accounts — auto-create permanent customer account (no name/phone required)
+  if (pathname === '/api/chat/accounts') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
+    }
+    if (isChatCreateRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'تم إنشاء عدد كبير من الحسابات مؤخراً. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.');
+    }
+    const rawBody = asRecord(await parseOptionalJsonBody(request, 4096));
+    const username = validateChatUsername(rawBody.username);
+    const customerId = generateCustomerId();
+    const accessToken = generateChatAccessToken();
+    const credentialHash = await sha256Hex(accessToken);
+
+    const upstream = await callAppsScriptPost<{
+      customer: Record<string, unknown>;
+      conversations: Array<Record<string, unknown>>;
+    }>(env, {
+      section: 'chat',
+      op: 'createCustomerAccount',
+      payload: { customerId, credentialHash, username },
+    });
+    if (!upstream.ok) {
+      return mapChatUpstreamResponse(upstream);
+    }
+    recordChatCreateAttempt(request);
+    return jsonResponse(
+      {
+        ok: true,
+        section: 'chat',
+        data: {
+          customer: upstream.data?.customer,
+          conversations: upstream.data?.conversations ?? [],
+          accessToken,
+          recoveryCode: `${customerId}.${accessToken}`,
+        },
+      },
+      201,
+      'no-store',
+    );
+  }
+
+  // GET / PATCH /api/chat/account — retrieve profile + conversations or update optional username
+  if (pathname === '/api/chat/account') {
+    const rawToken = extractChatToken(request);
+    if (!rawToken) {
+      return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالحساب مطلوب.');
+    }
+    const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+    const credentialHash = await sha256Hex(accessToken);
+
+    if (method === 'GET') {
+      if (isChatReadRateLimited(request)) {
+        return errorResponse(429, 'RATE_LIMITED', 'عدد الطلبات مرتفع مؤقتاً. يرجى الانتظار قليلاً.');
+      }
+      recordChatReadAttempt(request);
+      return mapChatUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'chat',
+          op: 'getCustomerAccount',
+          payload: { credentialHash },
+        }),
+      );
+    }
+    if (method === 'PATCH' || method === 'POST') {
+      if (isChatMessageRateLimited(request)) {
+        return errorResponse(429, 'RATE_LIMITED', 'تم إرسال عدد كبير من الطلبات. يرجى الانتظار لحظة.');
+      }
+      const rawBody = asRecord(await parseRequestJsonBody(request, 4096));
+      const username = validateChatUsername(rawBody.username);
+      recordChatMessageAttempt(request);
+      return mapChatUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'chat',
+          op: 'updateCustomerUsername',
+          payload: { credentialHash, username },
+        }),
+      );
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
+  }
+
+  // POST /api/chat/accounts/recover — cross-device account recovery via ${customerId}.${accessToken}
+  if (pathname === '/api/chat/accounts/recover') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
+    }
+    if (isChatRecoverRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'محاولات استعادة كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.');
+    }
+    recordChatRecoverAttempt(request);
+    const { customerId, accessToken } = parseCustomerRecoveryCode(await parseRequestJsonBody(request, 4096));
+    const credentialHash = await sha256Hex(accessToken);
+    const upstream = await callAppsScriptPost<{
+      customer: Record<string, unknown>;
+      conversations: Array<Record<string, unknown>>;
+    }>(env, {
+      section: 'chat',
+      op: 'verifyCustomerAccount',
+      payload: { customerId, credentialHash },
+    });
+    if (!upstream.ok) {
+      const code = upstream.error?.code;
+      if (code === 'NOT_FOUND' || code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
+        return errorResponse(403, 'INVALID_RECOVERY_CODE', 'رمز استعادة الحساب غير صحيح أو غير مطابق لأي حساب.');
+      }
+      return mapChatUpstreamResponse(upstream);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        section: 'chat',
+        data: {
+          customer: upstream.data?.customer,
+          conversations: upstream.data?.conversations ?? [],
+          accessToken,
+          recoveryCode: `${customerId}.${accessToken}`,
+        },
+      },
+      200,
+      'no-store',
+    );
+  }
+
+  // POST /api/chat/account/link-conversation — adopt a legacy anonymous conversation into this account
+  if (pathname === '/api/chat/account/link-conversation') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
+    }
+    if (isChatRecoverRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'محاولات كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.');
+    }
+    const rawAccountToken = extractChatToken(request);
+    if (!rawAccountToken) {
+      return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالحساب مطلوب.');
+    }
+    const accountToken = validateChatAccessToken(rawAccountToken, 'X-Chat-Token');
+    const credentialHash = await sha256Hex(accountToken);
+    const { conversationId, legacyAccessToken } = validateLinkLegacyConversationPayload(
+      await parseRequestJsonBody(request, 4096),
+    );
+    const legacyAccessTokenHash = await sha256Hex(legacyAccessToken);
+    recordChatRecoverAttempt(request);
+    return mapChatUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'linkLegacyConversation',
+        payload: { credentialHash, conversationId, legacyAccessTokenHash },
+      }),
+    );
+  }
+
+  // POST /api/chat/conversations — create a new conversation (linked to account if X-Chat-Token supplied, else anonymous legacy)
   if (pathname === '/api/chat/conversations') {
     if (method !== 'POST') {
       return errorResponse(405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مسموح بها لهذا المسار.');
@@ -1023,8 +1217,36 @@ async function handleCustomerChatRequest(
     }
     const body = validateCreateChatConversationPayload(await parseOptionalJsonBody(request, 16384));
     const conversationId = generateConversationId();
-    const accessToken = generateChatAccessToken();
-    const accessTokenHash = await sha256Hex(accessToken);
+    const rawAccountToken = extractChatToken(request);
+
+    let accessToken = '';
+    let accessTokenHash = '';
+    let customerIdForLink: string | undefined;
+    let recoveryCode = '';
+
+    if (rawAccountToken) {
+      accessToken = validateChatAccessToken(rawAccountToken, 'X-Chat-Token');
+      accessTokenHash = await sha256Hex(accessToken);
+      const accountCheck = await callAppsScriptPost<{
+        customer?: { customerId?: string; username?: string };
+      }>(env, {
+        section: 'chat',
+        op: 'getCustomerAccount',
+        payload: { credentialHash: accessTokenHash },
+      });
+      if (!accountCheck.ok) {
+        return mapChatUpstreamResponse(accountCheck);
+      }
+      customerIdForLink = accountCheck.data?.customer?.customerId;
+      if (!customerIdForLink) {
+        return errorResponse(403, 'FORBIDDEN', 'حساب العميل غير صالح.');
+      }
+      recoveryCode = `${customerIdForLink}.${accessToken}`;
+    } else {
+      accessToken = generateChatAccessToken();
+      accessTokenHash = await sha256Hex(accessToken);
+      recoveryCode = `${conversationId}.${accessToken}`;
+    }
 
     const upstream = await callAppsScriptPost<{
       conversation: Record<string, unknown>;
@@ -1034,10 +1256,13 @@ async function handleCustomerChatRequest(
       op: 'createConversation',
       payload: {
         conversationId,
-        customerName: body.customerName,
+        customerId: customerIdForLink,
+        customerName:
+          customerIdForLink && body.customerName === 'زائر الصيدلية' ? '' : body.customerName,
         customerPhone: body.customerPhone,
         accessTokenHash,
         initialMessage: body.initialMessage,
+        initialAttachment: body.initialAttachment,
         clientMessageId: body.clientMessageId,
       },
     });
@@ -1053,7 +1278,7 @@ async function handleCustomerChatRequest(
           conversation: upstream.data?.conversation,
           initialMessage: upstream.data?.initialMessage ?? null,
           accessToken,
-          recoveryCode: `${conversationId}.${accessToken}`,
+          recoveryCode,
         },
       },
       201,
@@ -1157,7 +1382,11 @@ async function handleCustomerChatRequest(
       if (isChatMessageRateLimited(request)) {
         return errorResponse(429, 'RATE_LIMITED', 'تم إرسال عدد كبير من الرسائل خلال وقت قصير. يرجى الانتظار لحظة.');
       }
-      const payload = validateChatMessagePayload(await parseRequestJsonBody(request, 16384));
+      const rawMsgBody = asRecord(await parseRequestJsonBody(request, 16384));
+      if (rawMsgBody.whatsappAction !== undefined && rawMsgBody.whatsappAction !== null) {
+        return errorResponse(403, 'FORBIDDEN', 'لا يمكن للعميل إرسال أزرار واتساب؛ هذه الميزة مخصصة للصيدلي فقط.');
+      }
+      const payload = validateChatMessagePayload(rawMsgBody, { allowWhatsAppAction: false });
       const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(env, {
         section: 'chat',
         op: 'sendCustomerMessage',
@@ -1166,6 +1395,7 @@ async function handleCustomerChatRequest(
           accessTokenHash,
           messageText: payload.messageText,
           clientMessageId: payload.clientMessageId,
+          attachment: payload.attachment,
         },
       });
       if (!upstream.ok) {

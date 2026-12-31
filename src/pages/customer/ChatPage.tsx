@@ -10,32 +10,49 @@ import {
   KeyRound,
   Loader2,
   MessageCircle,
+  Package,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
   ShieldCheck,
+  Tag,
+  UserCircle2,
+  X,
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {
+  ChatAttachmentCard,
+  ChatAttachmentPickerModal,
+  ChatWhatsAppActionButton,
+} from '../../components/ChatMessageCard';
+import {
+  clearChatAccountPointer,
+  createCustomerAccount,
   createCustomerConversation,
+  fetchCustomerAccount,
   fetchCustomerMessages,
   formatRecoveryCode,
   generateClientMessageId,
   getBrowserNotificationStatus,
+  linkLegacyConversationToAccount,
+  loadSavedChatAccount,
   loadSavedChatSessions,
-  lookupCustomerConversations,
   markCustomerConversationRead,
-  recoverCustomerConversation,
+  recoverCustomerAccount,
   removeChatSessionPointer,
   requestBrowserNotificationPermission,
-  saveChatSessionPointer,
+  saveChatAccountPointer,
   sendCustomerChatMessage,
   showBrowserChatNotification,
+  updateCustomerAccountUsername,
 } from '../../services/chatApi';
 import type {
+  ChatAccountSessionPointer,
+  ChatAttachmentRef,
   ChatConversation,
+  ChatCustomerAccount,
   ChatMessage,
-  ChatSessionPointer,
 } from '../../types/pharmacy';
 
 const STATUS_BADGES = {
@@ -69,26 +86,30 @@ function formatUtcTime(iso: string, locale: 'ar' | 'en'): string {
 }
 
 export function ChatPage() {
-  const {locale, settings, notify} = usePharmacy();
+  const {
+    locale,
+    settings,
+    products,
+    offers,
+    promotions,
+    promoCarouselItems,
+    navigateCustomer,
+    notify,
+  } = usePharmacy();
   const isRtl = locale === 'ar';
+  const currency = isRtl ? settings.currencyAr || 'د.ل' : settings.currencyEn || 'LYD';
 
-  const initialSessionsRef = useRef<ChatSessionPointer[] | null>(null);
-  if (initialSessionsRef.current === null) {
-    initialSessionsRef.current = loadSavedChatSessions();
-  }
-  const initialSessions = initialSessionsRef.current;
+  // Permanent customer account state
+  const [accountPointer, setAccountPointer] = useState<ChatAccountSessionPointer | null>(null);
+  const [account, setAccount] = useState<ChatCustomerAccount | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
 
-  const [sessions, setSessions] = useState<ChatSessionPointer[]>(initialSessions);
+  // Conversations and active thread state
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [loadingList, setLoadingList] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
-
-  const [view, setView] = useState<'list' | 'new' | 'recover' | 'thread'>(() =>
-    initialSessions.length > 0 ? 'thread' : 'new',
-  );
-  const [activeConvId, setActiveConvId] = useState<string | null>(() =>
-    initialSessions.length > 0 ? initialSessions[0].conversationId : null,
-  );
+  const [view, setView] = useState<'thread' | 'list' | 'recover'>('thread');
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -96,26 +117,35 @@ export function ChatPage() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
+  const [creatingConv, setCreatingConv] = useState(false);
 
-  // Instant anonymous conversation creation state (no personal data required)
-  const [initialMessage, setInitialMessage] = useState('');
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-  const createClientMsgIdRef = useRef<string>(generateClientMessageId());
+  // Username editor modal
+  const [usernameModalOpen, setUsernameModalOpen] = useState(false);
+  const [usernameDraft, setUsernameDraft] = useState('');
+  const [savingUsername, setSavingUsername] = useState(false);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
 
-  // Optional recovery form (for returning from another device)
+  // Recovery code modal (for saving/copying account recovery code)
+  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Account recovery form (cross-device restore)
   const [recoveryInput, setRecoveryInput] = useState('');
   const [recovering, setRecovering] = useState(false);
   const [recoverError, setRecoverError] = useState<string | null>(null);
 
-  // Composer
+  // Composer & attachment picker
   const [draft, setDraft] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    ref: ChatAttachmentRef;
+    name: string;
+    imageUrl: string;
+  } | null>(null);
+  const [pickerMode, setPickerMode] = useState<'product' | 'offer' | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const pendingClientMsgIdRef = useRef<string>(generateClientMessageId());
 
-  // Recovery copy banner
-  const [copiedCode, setCopiedCode] = useState(false);
   const [notifPermission, setNotifPermission] = useState(() =>
     getBrowserNotificationStatus(),
   );
@@ -123,43 +153,29 @@ export function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastUnreadRef = useRef<Record<string, number>>({});
   const pollFailuresRef = useRef(0);
-  const initialLoadDoneRef = useRef(false);
+  const initStartedRef = useRef(false);
 
-  const activeSession = activeConvId
-    ? sessions.find((s) => s.conversationId === activeConvId) || null
-    : null;
-
-  const refreshConversationList = useCallback(
-    async (pointerList?: ChatSessionPointer[]) => {
-      const target = pointerList ?? sessions;
-      if (target.length === 0) {
-        setConversations([]);
-        setListError(null);
-        return;
+  const adoptLegacySessionsIfAny = useCallback(
+    async (accToken: string): Promise<ChatConversation[]> => {
+      const legacy = loadSavedChatSessions();
+      if (legacy.length === 0) return [];
+      const adopted: ChatConversation[] = [];
+      for (const sess of legacy) {
+        try {
+          const res = await linkLegacyConversationToAccount(
+            accToken,
+            sess.conversationId,
+            sess.accessToken,
+          );
+          if (res.conversation) adopted.push(res.conversation);
+          removeChatSessionPointer(sess.conversationId);
+        } catch {
+          // Leave untouched if legacy session is gone or belongs elsewhere
+        }
       }
-      setLoadingList(true);
-      setListError(null);
-      try {
-        const fetched = await lookupCustomerConversations(
-          target.map((s) => ({
-            conversationId: s.conversationId,
-            accessToken: s.accessToken,
-          })),
-        );
-        setConversations(fetched);
-      } catch (err) {
-        setListError(
-          err instanceof Error
-            ? err.message
-            : isRtl
-            ? 'تعذّر تحميل المحادثات حالياً.'
-            : 'Unable to load conversations right now.',
-        );
-      } finally {
-        setLoadingList(false);
-      }
+      return adopted;
     },
-    [sessions, isRtl],
+    [],
   );
 
   const loadMessages = useCallback(
@@ -259,20 +275,120 @@ export function ChatPage() {
     [isRtl],
   );
 
-  // Immediately resume the latest saved conversation on this device
-  useEffect(() => {
-    if (initialLoadDoneRef.current) return;
-    initialLoadDoneRef.current = true;
-    if (initialSessions.length > 0) {
-      const latest = initialSessions[0];
-      void loadMessages(latest.conversationId, latest.accessToken);
-      void refreshConversationList(initialSessions);
-    }
-  }, [initialSessions, loadMessages, refreshConversationList]);
+  const bootstrapAccountAndChat = useCallback(async () => {
+    setBootstrapping(true);
+    setBootstrapError(null);
+    try {
+      let pointer = loadSavedChatAccount();
+      let currentAccount: ChatCustomerAccount | null = null;
+      let convs: ChatConversation[] = [];
 
-  // Periodic polling while viewing a conversation (pauses when tab is hidden)
+      if (pointer) {
+        try {
+          const fetched = await fetchCustomerAccount(pointer.accessToken);
+          currentAccount = fetched.customer;
+          convs = fetched.conversations || [];
+          saveChatAccountPointer({
+            customerId: fetched.customer.customerId,
+            accessToken: pointer.accessToken,
+            username: fetched.customer.username || '',
+            savedAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          const status = (err as {status?: number})?.status;
+          if (status === 401 || status === 403) {
+            clearChatAccountPointer();
+            pointer = null;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!pointer || !currentAccount) {
+        const created = await createCustomerAccount();
+        pointer = {
+          customerId: created.customer.customerId,
+          accessToken: created.accessToken,
+          username: created.customer.username || '',
+          savedAt: new Date().toISOString(),
+        };
+        saveChatAccountPointer(pointer);
+        currentAccount = created.customer;
+        convs = created.conversations || [];
+      }
+
+      // Seamlessly adopt any legacy anonymous chats saved on this device
+      const adopted = await adoptLegacySessionsIfAny(pointer.accessToken);
+      if (adopted.length > 0) {
+        const seen = new Set(convs.map((c) => c.conversationId));
+        convs = [...adopted.filter((c) => !seen.has(c.conversationId)), ...convs];
+        convs.sort((a, b) =>
+          String(b.lastMessageAt || b.updatedAt || b.createdAt).localeCompare(
+            String(a.lastMessageAt || a.updatedAt || a.createdAt),
+          ),
+        );
+      }
+
+      // Ensure customer immediately lands inside a ready conversation
+      if (convs.length === 0) {
+        const newConv = await createCustomerConversation({
+          accountAccessToken: pointer.accessToken,
+        });
+        convs = [newConv.conversation];
+      }
+
+      setAccountPointer(pointer);
+      setAccount(currentAccount);
+      setConversations(convs);
+      const latest = convs[0];
+      setActiveConvId(latest.conversationId);
+      setActiveConv(latest);
+      setView('thread');
+      await loadMessages(latest.conversationId, pointer.accessToken);
+    } catch (err) {
+      setBootstrapError(
+        err instanceof Error
+          ? err.message
+          : isRtl
+          ? 'تعذّر تهيئة حساب المحادثة حالياً. يرجى المحاولة مجدداً.'
+          : 'Unable to initialize your chat account right now.',
+      );
+    } finally {
+      setBootstrapping(false);
+    }
+  }, [adoptLegacySessionsIfAny, loadMessages, isRtl]);
+
   useEffect(() => {
-    if (view !== 'thread' || !activeConvId || !activeSession?.accessToken) return;
+    if (initStartedRef.current) return;
+    initStartedRef.current = true;
+    void bootstrapAccountAndChat();
+  }, [bootstrapAccountAndChat]);
+
+  const refreshAccountConversations = useCallback(async () => {
+    if (!accountPointer) return;
+    setLoadingList(true);
+    try {
+      const fetched = await fetchCustomerAccount(accountPointer.accessToken);
+      setAccount(fetched.customer);
+      setConversations(fetched.conversations || []);
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : isRtl
+          ? 'تعذّر تحديث قائمة المحادثات.'
+          : 'Failed to refresh conversations.',
+        'warning',
+      );
+    } finally {
+      setLoadingList(false);
+    }
+  }, [accountPointer, isRtl, notify]);
+
+  // Periodic polling while viewing a conversation (pauses when tab hidden)
+  useEffect(() => {
+    if (view !== 'thread' || !activeConvId || !accountPointer?.accessToken) return;
     let timer: number | undefined;
     let cancelled = false;
 
@@ -283,7 +399,7 @@ export function ChatPage() {
       timer = window.setTimeout(() => {
         if (cancelled) return;
         if (document.visibilityState === 'visible') {
-          void loadMessages(activeConvId, activeSession.accessToken, {
+          void loadMessages(activeConvId, accountPointer.accessToken, {
             silent: true,
           }).finally(scheduleNext);
         } else {
@@ -295,7 +411,7 @@ export function ChatPage() {
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void loadMessages(activeConvId, activeSession.accessToken, {silent: true});
+        void loadMessages(activeConvId, accountPointer.accessToken, {silent: true});
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -305,144 +421,77 @@ export function ChatPage() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [view, activeConvId, activeSession?.accessToken, loadMessages]);
+  }, [view, activeConvId, accountPointer?.accessToken, loadMessages]);
 
-  const openConversation = (convId: string) => {
-    const sess = sessions.find((s) => s.conversationId === convId);
-    if (!sess) return;
-    setActiveConvId(convId);
-    const known = conversations.find((c) => c.conversationId === convId) || null;
-    setActiveConv(known);
+  const handleOpenConversation = (conv: ChatConversation) => {
+    if (!accountPointer) return;
+    setActiveConvId(conv.conversationId);
+    setActiveConv(conv);
     setMessages([]);
     setHasMore(false);
     setNextBefore(null);
     setSendError(null);
     setView('thread');
-    void loadMessages(convId, sess.accessToken);
+    void loadMessages(conv.conversationId, accountPointer.accessToken);
   };
 
-  // One-tap anonymous conversation start (zero name/phone/login required)
-  const handleStartAnonymousChat = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (creating) return;
-    setCreateError(null);
-    setCreating(true);
+  const handleCreateNewConversation = async () => {
+    if (!accountPointer || creatingConv) return;
+    setCreatingConv(true);
     try {
-      const trimmedInitial = initialMessage.trim();
       const res = await createCustomerConversation({
-        initialMessage: trimmedInitial || undefined,
-        clientMessageId: trimmedInitial ? createClientMsgIdRef.current : undefined,
+        accountAccessToken: accountPointer.accessToken,
       });
-      createClientMsgIdRef.current = generateClientMessageId();
-      const updated = saveChatSessionPointer({
-        conversationId: res.conversation.conversationId,
-        accessToken: res.accessToken,
-        customerName: res.conversation.customerName || 'زائر الصيدلية',
-        savedAt: new Date().toISOString(),
-      });
-      setSessions(updated);
       setConversations((prev) => [
         res.conversation,
-        ...prev.filter(
-          (c) => c.conversationId !== res.conversation.conversationId,
-        ),
+        ...prev.filter((c) => c.conversationId !== res.conversation.conversationId),
       ]);
       setActiveConvId(res.conversation.conversationId);
       setActiveConv(res.conversation);
       setMessages(res.initialMessage ? [res.initialMessage] : []);
-      setInitialMessage('');
       setHasMore(false);
       setNextBefore(null);
       setSendError(null);
       setThreadError(null);
       setView('thread');
       notify(
-        isRtl
-          ? 'تم فتح المحادثة مباشرة بدون بيانات شخصية. يمكنك الكتابة الآن.'
-          : 'Anonymous chat started. You can message the pharmacist now.',
+        isRtl ? 'تم فتح محادثة جديدة ضمن حسابك.' : 'New conversation started.',
         'success',
       );
     } catch (err) {
-      setCreateError(
-        err instanceof Error
-          ? err.message
-          : isRtl
-          ? 'تعذّر بدء المحادثة الآن. يرجى المحاولة مجدداً.'
-          : 'Unable to start conversation.',
-      );
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const handleRecoverConversation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRecoverError(null);
-    const trimmed = recoveryInput.trim();
-    if (!trimmed.includes('.')) {
-      setRecoverError(
-        isRtl
-          ? 'صيغة رمز الاستعادة غير صحيحة. يجب أن يبدأ بمعرف المحادثة متبوعاً بنقطة ثم الرمز السري.'
-          : 'Invalid recovery code format.',
-      );
-      return;
-    }
-    setRecovering(true);
-    try {
-      const res = await recoverCustomerConversation(trimmed);
-      const updated = saveChatSessionPointer({
-        conversationId: res.conversation.conversationId,
-        accessToken: res.accessToken,
-        customerName: res.conversation.customerName || 'زائر الصيدلية',
-        savedAt: new Date().toISOString(),
-      });
-      setSessions(updated);
-      setConversations((prev) => [
-        res.conversation,
-        ...prev.filter(
-          (c) => c.conversationId !== res.conversation.conversationId,
-        ),
-      ]);
-      setRecoveryInput('');
-      setActiveConvId(res.conversation.conversationId);
-      setActiveConv(res.conversation);
-      setView('thread');
-      void loadMessages(res.conversation.conversationId, res.accessToken);
       notify(
-        isRtl ? 'تمت استعادة المحادثة بنجاح!' : 'Conversation recovered successfully!',
-        'success',
-      );
-    } catch (err) {
-      setRecoverError(
         err instanceof Error
           ? err.message
           : isRtl
-          ? 'تعذّر التحقق من رمز الاستعادة.'
-          : 'Could not verify recovery code.',
+          ? 'تعذّر إنشاء محادثة جديدة.'
+          : 'Unable to create conversation.',
+        'warning',
       );
     } finally {
-      setRecovering(false);
+      setCreatingConv(false);
     }
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeConvId || !activeSession?.accessToken) return;
+    if (!activeConvId || !accountPointer?.accessToken) return;
     const text = draft.trim();
-    if (!text) return;
+    if (!text && !pendingAttachment) return;
     setSending(true);
     setSendError(null);
     try {
       const res = await sendCustomerChatMessage(
         activeConvId,
-        activeSession.accessToken,
+        accountPointer.accessToken,
         {
-          messageText: text,
+          messageText: text || undefined,
+          attachment: pendingAttachment?.ref,
           clientMessageId: pendingClientMsgIdRef.current,
         },
       );
       pendingClientMsgIdRef.current = generateClientMessageId();
       setDraft('');
+      setPendingAttachment(null);
       setActiveConv(res.conversation);
       setConversations((prev) =>
         prev.map((c) =>
@@ -465,29 +514,128 @@ export function ChatPage() {
           ? err.message
           : isRtl
           ? 'لم يتم إرسال الرسالة. يمكنك إعادة المحاولة بأمان دون تكرار.'
-          : 'Message not sent. You can safely retry without duplicating it.',
+          : 'Message not sent. You can safely retry.',
       );
     } finally {
       setSending(false);
     }
   };
 
+  const handleSaveUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountPointer) return;
+    setSavingUsername(true);
+    setUsernameError(null);
+    try {
+      const res = await updateCustomerAccountUsername(
+        accountPointer.accessToken,
+        usernameDraft.trim(),
+      );
+      setAccount(res.customer);
+      setConversations(res.conversations || []);
+      const updatedPointer: ChatAccountSessionPointer = {
+        ...accountPointer,
+        username: res.customer.username,
+        savedAt: new Date().toISOString(),
+      };
+      setAccountPointer(updatedPointer);
+      saveChatAccountPointer(updatedPointer);
+      setUsernameModalOpen(false);
+      notify(
+        res.customer.username
+          ? isRtl
+            ? 'تم حفظ اسم المستخدم بنجاح.'
+            : 'Username saved.'
+          : isRtl
+          ? 'تم إزالة اسم المستخدم (سيظهر كزائر).'
+          : 'Username cleared.',
+        'success',
+      );
+    } catch (err) {
+      setUsernameError(
+        err instanceof Error
+          ? err.message
+          : isRtl
+          ? 'تعذّر تحديث اسم المستخدم.'
+          : 'Could not update username.',
+      );
+    } finally {
+      setSavingUsername(false);
+    }
+  };
+
+  const handleRecoverAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoverError(null);
+    const trimmed = recoveryInput.trim();
+    if (!trimmed.includes('.')) {
+      setRecoverError(
+        isRtl
+          ? 'صيغة رمز الاستعادة غير صحيحة. يجب أن يكون بالصيغة: معرف_الحساب.الرمز_السري'
+          : 'Invalid account recovery code format.',
+      );
+      return;
+    }
+    setRecovering(true);
+    try {
+      const res = await recoverCustomerAccount(trimmed);
+      const pointer: ChatAccountSessionPointer = {
+        customerId: res.customer.customerId,
+        accessToken: res.accessToken,
+        username: res.customer.username || '',
+        savedAt: new Date().toISOString(),
+      };
+      saveChatAccountPointer(pointer);
+      setAccountPointer(pointer);
+      setAccount(res.customer);
+      let convs = res.conversations || [];
+      if (convs.length === 0) {
+        const created = await createCustomerConversation({
+          accountAccessToken: res.accessToken,
+        });
+        convs = [created.conversation];
+      }
+      setConversations(convs);
+      setRecoveryInput('');
+      setActiveConvId(convs[0].conversationId);
+      setActiveConv(convs[0]);
+      setView('thread');
+      void loadMessages(convs[0].conversationId, res.accessToken);
+      notify(
+        isRtl
+          ? 'تمت استعادة حسابك وجميع محادثاتك بنجاح!'
+          : 'Account and conversations restored!',
+        'success',
+      );
+    } catch (err) {
+      setRecoverError(
+        err instanceof Error
+          ? err.message
+          : isRtl
+          ? 'تعذّر التحقق من رمز الاستعادة.'
+          : 'Could not verify recovery code.',
+      );
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const handleCopyRecoveryCode = async () => {
-    if (!activeConvId || !activeSession?.accessToken) return;
-    const code = formatRecoveryCode(activeConvId, activeSession.accessToken);
+    if (!accountPointer) return;
+    const code = formatRecoveryCode(accountPointer.customerId, accountPointer.accessToken);
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(true);
       notify(
         isRtl
-          ? 'تم نسخ رمز الاستعادة السري. احفظه إن أردت متابعة المحادثة من جهاز آخر.'
-          : 'Secret recovery code copied.',
+          ? 'تم نسخ رمز استعادة الحساب. احتفظ به في مكان آمن لفتحه من أي جهاز آخر.'
+          : 'Account recovery code copied.',
         'success',
       );
       window.setTimeout(() => setCopiedCode(false), 2500);
     } catch {
       notify(
-        isRtl ? 'تعذّر النسخ التلقائي. انسخ الرمز يدوياً.' : 'Please copy the code manually.',
+        isRtl ? 'تعذّر النسخ التلقائي. انسخ الرمز يدوياً.' : 'Please copy manually.',
         'warning',
       );
     }
@@ -498,313 +646,252 @@ export function ChatPage() {
     setNotifPermission(result);
     if (result === 'granted') {
       notify(
-        isRtl ? 'تم تفعيل تنبيهات المتصفح لردود الصيدلي.' : 'Browser notifications enabled.',
+        isRtl ? 'تم تفعيل تنبيهات المتصفح لردود الصيدلي.' : 'Notifications enabled.',
         'success',
       );
     }
   };
 
-  const handleForgetLocalSession = (convId: string) => {
-    const next = removeChatSessionPointer(convId);
-    setSessions(next);
-    setConversations((prev) => prev.filter((c) => c.conversationId !== convId));
-    if (activeConvId === convId) {
-      if (next.length > 0) {
-        setActiveConvId(next[0].conversationId);
-        setActiveConv(null);
-        setMessages([]);
-        setView('list');
-      } else {
-        setActiveConvId(null);
-        setActiveConv(null);
-        setMessages([]);
-        setView('new');
-      }
-    }
-  };
-
   const statusMeta = activeConv ? STATUS_BADGES[activeConv.status] : null;
+  const displayUsername = account?.username?.trim() || (isRtl ? 'زائر الصيدلية' : 'Pharmacy Visitor');
+  const fullRecoveryCode = accountPointer
+    ? formatRecoveryCode(accountPointer.customerId, accountPointer.accessToken)
+    : '';
 
-  return (
-    <div className="max-w-4xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
-      {/* Header */}
-      <div className="bg-white rounded-2xl border border-[#DCE7EE] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-2xl bg-[#E8F2F6] text-[#1D6F8A] flex items-center justify-center shrink-0">
-            <MessageCircle className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-extrabold text-[#1E3140] truncate">
-              {isRtl ? 'محادثة الصيدلي' : 'Chat with Pharmacist'}
-            </h1>
-            <p className="text-xs text-[#6C808F]">
-              {isRtl
-                ? `تواصل مباشر وفوري مع صيادلة ${settings.nameAr} بدون الحاجة لاسم أو رقم هاتف.`
-                : `Instant anonymous chat with ${settings.nameEn} pharmacists — no personal info required.`}
-            </p>
-          </div>
+  if (bootstrapping) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 py-16">
+        <div className="bg-white rounded-2xl border border-[#DCE7EE] p-10 text-center space-y-3">
+          <Loader2 className="w-8 h-8 text-[#1D6F8A] animate-spin mx-auto" />
+          <p className="text-sm font-bold text-[#1E3140]">
+            {isRtl ? 'جاري تجهيز حسابك ومحادثاتك...' : 'Preparing your chat account...'}
+          </p>
+          <p className="text-xs text-[#6C808F]">
+            {isRtl
+              ? 'لا حاجة لاسم أو رقم هاتف — سيتم حفظ محادثاتك تلقائياً.'
+              : 'No personal details needed — your chats are saved automatically.'}
+          </p>
         </div>
+      </div>
+    );
+  }
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {notifPermission !== 'unsupported' && notifPermission !== 'denied' && (
-            <button
-              type="button"
-              onClick={() => void handleEnableNotifications()}
-              className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 btn-press ${
-                notifPermission === 'granted'
-                  ? 'bg-[#E6F4EF] border-[#CBE5DB] text-[#1E6652]'
-                  : 'bg-[#F7FAFC] border-[#DCE7EE] text-[#354B5C]'
-              }`}
-            >
-              {notifPermission === 'granted' ? (
-                <Bell className="w-4 h-4" />
-              ) : (
-                <BellOff className="w-4 h-4" />
-              )}
-              <span>
-                {notifPermission === 'granted'
-                  ? isRtl
-                    ? 'التنبيهات مفعلة'
-                    : 'Alerts on'
-                  : isRtl
-                  ? 'تفعيل التنبيهات'
-                  : 'Enable alerts'}
-              </span>
-            </button>
-          )}
+  if (bootstrapError) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 py-10">
+        <div className="bg-white rounded-2xl border border-[#F2CFD5] p-6 text-center space-y-4">
+          <MessageCircle className="w-10 h-10 text-[#9E424F] mx-auto" />
+          <div className="space-y-1">
+            <h1 className="text-base font-extrabold text-[#1E3140]">
+              {isRtl ? 'تعذّر فتح محادثة الصيدلي' : 'Unable to open chat'}
+            </h1>
+            <p className="text-sm text-[#9E424F]">{bootstrapError}</p>
+          </div>
           <button
             type="button"
-            disabled={creating}
-            onClick={() => {
-              setCreateError(null);
-              void handleStartAnonymousChat();
-            }}
-            className="min-h-[42px] px-3.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 btn-press"
+            onClick={() => void bootstrapAccountAndChat()}
+            className="min-h-[46px] px-6 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-bold inline-flex items-center gap-2 btn-press"
           >
-            {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            <span>{isRtl ? 'محادثة جديدة' : 'New Chat'}</span>
+            <RefreshCw className="w-4 h-4" />
+            <span>{isRtl ? 'إعادة المحاولة' : 'Retry'}</span>
           </button>
         </div>
       </div>
+    );
+  }
 
-      {/* Mode Switch Tabs */}
-      {view !== 'thread' && (
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => setView('new')}
-            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
-              view === 'new'
-                ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
-                : 'bg-white text-[#354B5C] border-[#DCE7EE]'
-            }`}
-          >
-            {isRtl ? 'بدء محادثة' : 'Start Chat'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setView('list');
-              void refreshConversationList();
-            }}
-            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
-              view === 'list'
-                ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
-                : 'bg-white text-[#354B5C] border-[#DCE7EE]'
-            }`}
-          >
-            {isRtl ? `محادثاتي (${sessions.length})` : `My Chats (${sessions.length})`}
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('recover')}
-            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold border transition-colors inline-flex items-center justify-center gap-1 ${
-              view === 'recover'
-                ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
-                : 'bg-white text-[#354B5C] border-[#DCE7EE]'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'استعادة برمز' : 'Recover'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* VIEW: Instant Anonymous Start (ZERO personal info required) */}
-      {view === 'new' && (
-        <form
-          onSubmit={(e) => void handleStartAnonymousChat(e)}
-          className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#EDF5F9] text-[#284B63] text-xs leading-relaxed">
-            <ShieldCheck className="w-4 h-4 text-[#1D6F8A] shrink-0 mt-0.5" />
-            <span>
-              {isRtl
-                ? 'محادثة فورية ومجهولة الهوية: لا نطلب اسمك أو رقم هاتفك أو تسجيل الدخول. يتم إنشاء رمز أمان مشفّر خاص بجهازك للعودة إلى محادثتك في أي وقت.'
-                : 'Instant anonymous chat: no name, phone number, or login required. A secret token stays on your device so you can return anytime.'}
-            </span>
+  return (
+    <div className="max-w-4xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-3.5">
+      {/* Header + Account Bar */}
+      <div className="bg-white rounded-2xl border border-[#DCE7EE] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#E8F2F6] text-[#1D6F8A] flex items-center justify-center shrink-0">
+              <MessageCircle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-extrabold text-[#1E3140] truncate">
+                {isRtl ? 'محادثة الصيدلي' : 'Chat with Pharmacist'}
+              </h1>
+              <p className="text-xs text-[#6C808F] truncate">
+                {isRtl
+                  ? `حساب تلقائي دائم ومحفوظ في ${settings.nameAr}`
+                  : `Permanent automatic account at ${settings.nameEn}`}
+              </p>
+            </div>
           </div>
 
-          <div className="text-center space-y-2 py-2">
-            <p className="text-sm font-bold text-[#1E3140]">
-              {isRtl
-                ? 'اضغط للبدء فوراً أو اكتب استفسارك الأول اختيارياً'
-                : 'Tap to start immediately or type your first question below'}
-            </p>
-            <p className="text-xs text-[#6C808F]">
-              {isRtl
-                ? 'هذه المحادثة مخصصة للاستشارات الطبية والدوائية فقط. لطلب المنتجات استخدم زر «اطلب عبر واتساب» في السلة.'
-                : 'For pharmacy consultations only. Please use WhatsApp ordering in your cart to order products.'}
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
-              {isRtl ? 'رسالتك الأولى للصيدلي (اختياري)' : 'First message (optional)'}
-            </label>
-            <textarea
-              rows={3}
-              maxLength={2000}
-              value={initialMessage}
-              onChange={(e) => setInitialMessage(e.target.value)}
-              placeholder={
-                isRtl
-                  ? 'اكتب استفسارك حول الدواء أو الجرعة أو البديل المتاح...'
-                  : 'Ask about a medicine, dosage, or product...'
-              }
-              className="w-full px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm resize-none"
-            />
-          </div>
-
-          {createError && (
-            <div className="p-3.5 rounded-xl bg-[#FBEFF1] border border-[#F2CFD5] text-[#9E424F] text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
-              <span className="leading-relaxed">{createError}</span>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {notifPermission !== 'unsupported' && notifPermission !== 'denied' && (
               <button
                 type="button"
-                onClick={() => void handleStartAnonymousChat()}
-                className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E6BAC2] text-[#9E424F] font-bold shrink-0"
+                onClick={() => void handleEnableNotifications()}
+                className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 btn-press ${
+                  notifPermission === 'granted'
+                    ? 'bg-[#E6F4EF] border-[#CBE5DB] text-[#1E6652]'
+                    : 'bg-[#F7FAFC] border-[#DCE7EE] text-[#354B5C]'
+                }`}
+                aria-label={isRtl ? 'تنبيهات المتصفح' : 'Notifications'}
               >
-                {isRtl ? 'إعادة المحاولة' : 'Retry'}
+                {notifPermission === 'granted' ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <BellOff className="w-4 h-4" />
+                )}
               </button>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={creating}
-            className="btn-press w-full min-h-[50px] rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
-          >
-            {creating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isRtl ? 'جاري فتح المحادثة...' : 'Starting chat...'}</span>
-              </>
-            ) : (
-              <>
-                <MessageCircle className="w-4 h-4" />
-                <span>{isRtl ? 'بدء المحادثة مع الصيدلي' : 'Start Chat with Pharmacist'}</span>
-              </>
             )}
-          </button>
-
-          {sessions.length > 0 && (
             <button
               type="button"
-              onClick={() => openConversation(sessions[0].conversationId)}
-              className="w-full min-h-[44px] rounded-xl bg-[#F0F5F9] hover:bg-[#E4EDF4] text-[#1D6F8A] text-xs font-bold"
+              onClick={() => {
+                setView('list');
+                void refreshAccountConversations();
+              }}
+              className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 btn-press ${
+                view === 'list'
+                  ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                  : 'bg-[#F7FAFC] text-[#354B5C] border-[#DCE7EE]'
+              }`}
             >
-              {isRtl ? 'العودة إلى آخر محادثة على هذا الجهاز' : 'Return to latest conversation'}
+              <span>{isRtl ? `محادثاتي (${conversations.length})` : `Chats (${conversations.length})`}</span>
             </button>
-          )}
-        </form>
-      )}
+            <button
+              type="button"
+              disabled={creatingConv}
+              onClick={() => void handleCreateNewConversation()}
+              className="min-h-[40px] px-3 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1 btn-press"
+            >
+              {creatingConv ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              <span>{isRtl ? 'محادثة جديدة' : 'New'}</span>
+            </button>
+          </div>
+        </div>
 
-      {/* VIEW: List saved conversations */}
+        {/* Account Controls Strip (no internal ID or token shown in messages/public) */}
+        <div className="pt-2.5 border-t border-[#EDF3F7] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <UserCircle2 className="w-5 h-5 text-[#1D6F8A] shrink-0" />
+            <span className="text-xs font-bold text-[#1E3140] truncate">{displayUsername}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setUsernameDraft(account?.username || '');
+                setUsernameError(null);
+                setUsernameModalOpen(true);
+              }}
+              className="min-h-[30px] px-2 rounded-lg bg-[#EFF5F9] hover:bg-[#E2EDF5] text-[#1D6F8A] text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>
+                {account?.username
+                  ? isRtl
+                    ? 'تعديل الاسم'
+                    : 'Edit name'
+                  : isRtl
+                  ? 'إضافة اسم اختياري'
+                  : 'Add username'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setCopiedCode(false);
+                setRecoveryModalOpen(true);
+              }}
+              className="min-h-[32px] px-2.5 rounded-lg bg-[#E6F4EF] hover:bg-[#D7ECE4] text-[#1E6652] text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'رمز استعادة الحساب' : 'Recovery Code'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRecoverError(null);
+                setView(view === 'recover' ? 'thread' : 'recover');
+              }}
+              className="min-h-[32px] px-2.5 rounded-lg bg-[#F0F5F9] hover:bg-[#E4EDF4] text-[#354B5C] text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'استعادة من جهاز آخر' : 'Restore'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* VIEW: List all conversations owned by this account */}
       {view === 'list' && (
         <div className="bg-white rounded-2xl border border-[#DCE7EE] p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-[#1E3140]">
-              {isRtl ? 'المحادثات المحفوظة على هذا الجهاز' : 'Your Conversations'}
+              {isRtl ? 'جميع محادثاتك المحفوظة' : 'Your Saved Conversations'}
             </h2>
             <button
               type="button"
-              onClick={() => void refreshConversationList()}
+              onClick={() => void refreshAccountConversations()}
               disabled={loadingList}
-              className="min-h-[40px] px-3 rounded-lg bg-[#F7FAFC] border border-[#DCE7EE] text-xs font-semibold text-[#354B5C] inline-flex items-center gap-1.5"
+              className="min-h-[38px] px-3 rounded-lg bg-[#F7FAFC] border border-[#DCE7EE] text-xs font-semibold text-[#354B5C] inline-flex items-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingList ? 'animate-spin' : ''}`} />
               <span>{isRtl ? 'تحديث' : 'Refresh'}</span>
             </button>
           </div>
 
-          {listError && (
-            <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
-              {listError}
-            </div>
-          )}
-
-          {sessions.length === 0 ? (
+          {conversations.length === 0 ? (
             <div className="py-10 text-center space-y-3">
               <MessageCircle className="w-10 h-10 text-[#9FB4C2] mx-auto" />
               <p className="text-sm text-[#6C808F]">
-                {isRtl
-                  ? 'لا توجد محادثات على هذا الجهاز بعد. اضغط «بدء المحادثة مع الصيدلي» لفتح محادثة فورية.'
-                  : 'No conversations on this device yet.'}
+                {isRtl ? 'لا توجد محادثات بعد.' : 'No conversations yet.'}
               </p>
               <button
                 type="button"
-                disabled={creating}
-                onClick={() => void handleStartAnonymousChat()}
+                disabled={creatingConv}
+                onClick={() => void handleCreateNewConversation()}
                 className="min-h-[44px] px-5 rounded-xl bg-[#1D6F8A] text-white text-xs font-bold inline-flex items-center gap-2"
               >
-                <MessageCircle className="w-4 h-4" />
-                <span>{isRtl ? 'بدء المحادثة مع الصيدلي' : 'Start Chat'}</span>
+                <Plus className="w-4 h-4" />
+                <span>{isRtl ? 'بدء محادثة جديدة' : 'Start Chat'}</span>
               </button>
             </div>
-          ) : loadingList && conversations.length === 0 ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{isRtl ? 'جاري جلب محادثاتك من الخادم...' : 'Loading conversations...'}</span>
-            </div>
           ) : (
-            <div className="space-y-2.5">
-              {conversations.length === 0 && (
-                <p className="text-xs text-[#6C808F] bg-[#F7FAFC] p-3 rounded-xl">
-                  {isRtl
-                    ? 'لم يتم العثور على بيانات المحادثات في الخادم (قد تكون المحادثة قديمة أو الرمز غير مطابق).'
-                    : 'No matching conversations returned from the server.'}
-                </p>
-              )}
+            <div className="space-y-2">
               {conversations.map((conv) => {
                 const badge = STATUS_BADGES[conv.status];
+                const isSelected = conv.conversationId === activeConvId;
                 return (
                   <button
                     key={conv.conversationId}
                     type="button"
-                    onClick={() => openConversation(conv.conversationId)}
-                    className="w-full text-start p-4 rounded-xl border border-[#DCE7EE] hover:border-[#1D6F8A] bg-[#FBFDFF] transition-colors space-y-1.5"
+                    onClick={() => handleOpenConversation(conv)}
+                    className={`w-full text-start p-3.5 rounded-xl border transition-colors space-y-1.5 ${
+                      isSelected
+                        ? 'border-[#1D6F8A] bg-[#F1F8FC]'
+                        : 'border-[#DCE7EE] hover:border-[#1D6F8A] bg-[#FBFDFF]'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-[#1E3140] truncate">
-                        {conv.customerName || (isRtl ? 'زائر الصيدلية' : 'Visitor')}
+                      <span className="text-xs font-bold text-[#1E3140] truncate">
+                        {conv.lastMessagePreview ||
+                          (isRtl ? 'محادثة جديدة بدون رسائل بعد' : 'New conversation')}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {conv.unreadForCustomer > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#267E66] text-white text-[11px] font-bold tabular-nums">
+                          <span className="px-2 py-0.5 rounded-full bg-[#267E66] text-white text-[10px] font-bold tabular-nums">
                             {conv.unreadForCustomer}
                           </span>
                         )}
                         <span
-                          className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${badge.cls}`}
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.cls}`}
                         >
                           {isRtl ? badge.ar : badge.en}
                         </span>
                       </div>
                     </div>
-                    <p className="text-xs text-[#536878] truncate">
-                      {conv.lastMessagePreview ||
-                        (isRtl ? 'لا توجد رسائل بعد.' : 'No messages yet.')}
-                    </p>
                     <p className="text-[11px] text-[#879AA8] tabular-nums">
                       {formatUtcTime(conv.lastMessageAt || conv.createdAt, locale)}
                     </p>
@@ -816,44 +903,43 @@ export function ChatPage() {
         </div>
       )}
 
-      {/* VIEW: Optional Cross-device recovery */}
+      {/* VIEW: Restore Account from another device */}
       {view === 'recover' && (
         <form
-          onSubmit={(e) => void handleRecoverConversation(e)}
+          onSubmit={(e) => void handleRecoverAccount(e)}
           className="bg-white rounded-2xl border border-[#DCE7EE] p-5 sm:p-6 space-y-4"
         >
-          <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-extrabold text-[#1E3140]">
-              {isRtl ? 'استعادة محادثة سابقة برمز الاستعادة (اختياري)' : 'Recover Conversation'}
+              {isRtl ? 'استعادة حسابك من جهاز آخر' : 'Restore Account on This Device'}
             </h2>
-            <p className="text-xs text-[#6C808F] leading-relaxed">
-              {isRtl
-                ? 'إذا كنت قد نسخت رمز الاستعادة السري من جهاز آخر، الصقه هنا لمتابعة المحادثة بأمان. لا تُستخدم أرقام الهواتف للمصادقة.'
-                : 'Paste your private conversation recovery code to continue from another device. Phone numbers are never used for access.'}
-            </p>
+            <button
+              type="button"
+              onClick={() => setView('thread')}
+              className="min-h-[36px] min-w-[36px] rounded-lg bg-[#F0F5F9] text-[#354B5C] inline-flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-
-          <div>
-            <label className="block text-xs font-bold text-[#354B5C] mb-1.5">
-              {isRtl ? 'رمز الاستعادة السري' : 'Recovery Code'}
-            </label>
-            <textarea
-              rows={2}
-              dir="ltr"
-              required
-              value={recoveryInput}
-              onChange={(e) => setRecoveryInput(e.target.value)}
-              placeholder="conv-xxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-              className="w-full px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-xs font-mono"
-            />
-          </div>
-
+          <p className="text-xs text-[#6C808F] leading-relaxed">
+            {isRtl
+              ? 'الصق رمز استعادة الحساب السري المحفوظ من جهازك السابق لاسترجاع جميع محادثاتك ورسائلك.'
+              : 'Paste your private account recovery code from your previous device to restore all conversations.'}
+          </p>
+          <textarea
+            rows={2}
+            dir="ltr"
+            required
+            value={recoveryInput}
+            onChange={(e) => setRecoveryInput(e.target.value)}
+            placeholder="cust-xxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            className="w-full px-3.5 py-3 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-xs font-mono"
+          />
           {recoverError && (
             <div className="p-3 rounded-xl bg-[#FBEFF1] text-[#9E424F] text-xs font-semibold">
               {recoverError}
             </div>
           )}
-
           <button
             type="submit"
             disabled={recovering}
@@ -864,34 +950,34 @@ export function ChatPage() {
             ) : (
               <KeyRound className="w-4 h-4" />
             )}
-            <span>{isRtl ? 'استعادة وفتح المحادثة' : 'Verify & Restore Chat'}</span>
+            <span>{isRtl ? 'استعادة الحساب والمحادثات' : 'Restore Account'}</span>
           </button>
         </form>
       )}
 
       {/* VIEW: Active Message Thread */}
-      {view === 'thread' && activeConvId && activeSession && (
+      {view === 'thread' && activeConvId && accountPointer && (
         <div className="bg-white rounded-2xl border border-[#DCE7EE] overflow-hidden flex flex-col">
           {/* Thread Header */}
-          <div className="p-3.5 sm:p-4 border-b border-[#DCE7EE] flex flex-wrap items-center justify-between gap-2 bg-[#FBFDFF]">
+          <div className="p-3.5 border-b border-[#DCE7EE] flex flex-wrap items-center justify-between gap-2 bg-[#FBFDFF]">
             <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setView('list');
-                  void refreshConversationList();
-                }}
-                className="min-h-[42px] min-w-[42px] rounded-xl bg-[#F0F5F9] text-[#1E3140] inline-flex items-center justify-center btn-press"
-                aria-label={isRtl ? 'رجوع للمحادثات' : 'Back'}
-              >
-                <ArrowRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
-              </button>
+              {conversations.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('list');
+                    void refreshAccountConversations();
+                  }}
+                  className="min-h-[38px] min-w-[38px] rounded-xl bg-[#F0F5F9] text-[#1E3140] inline-flex items-center justify-center btn-press"
+                  aria-label={isRtl ? 'المحادثات' : 'Conversations'}
+                >
+                  <ArrowRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+                </button>
+              )}
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm font-extrabold text-[#1E3140] truncate">
-                    {activeConv?.customerName ||
-                      activeSession.customerName ||
-                      (isRtl ? 'زائر الصيدلية' : 'Pharmacy Chat')}
+                    {isRtl ? `صيدلي ${settings.nameAr}` : `${settings.nameEn} Pharmacist`}
                   </h2>
                   {statusMeta && (
                     <span
@@ -901,78 +987,62 @@ export function ChatPage() {
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-[#6C808F] font-mono" dir="ltr">
-                  {activeConvId}
+                <p className="text-[11px] text-[#6C808F]">
+                  {isRtl
+                    ? 'يمكنك إرفاق المنتجات أو العروض للاستفسار عنها مباشرة.'
+                    : 'Attach products or offers directly to ask about them.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleCopyRecoveryCode()}
-                className="min-h-[40px] px-2.5 rounded-xl bg-[#EFF5F9] text-[#1D6F8A] text-[11px] font-bold inline-flex items-center gap-1 btn-press"
-                title={isRtl ? 'نسخ رمز الاستعادة السري' : 'Copy recovery code'}
-              >
-                {copiedCode ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{isRtl ? 'رمز الاستعادة' : 'Recovery'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void loadMessages(activeConvId, activeSession.accessToken)
-                }
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-[#F0F5F9] text-[#354B5C] inline-flex items-center justify-center btn-press"
-                aria-label={isRtl ? 'تحديث الرسائل' : 'Refresh messages'}
-              >
-                <RefreshCw
-                  className={`w-4 h-4 ${loadingMessages ? 'animate-spin' : ''}`}
-                />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void loadMessages(activeConvId, accountPointer.accessToken)
+              }
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-[#F0F5F9] text-[#354B5C] inline-flex items-center justify-center btn-press"
+              aria-label={isRtl ? 'تحديث الرسائل' : 'Refresh messages'}
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingMessages ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          {/* Offline / Waiting Status Notice */}
+          {/* Waiting / Closed banners */}
           {activeConv?.status === 'pending' && (
-            <div className="px-4 py-2.5 bg-[#FDF4E6] border-b border-[#EEDAB6] text-[#7D4B10] text-xs flex items-center gap-2">
+            <div className="px-4 py-2 bg-[#FDF4E6] border-b border-[#EEDAB6] text-[#7D4B10] text-xs flex items-center gap-2">
               <Clock className="w-4 h-4 shrink-0" />
               <span>
                 {isRtl
-                  ? 'رسالتك محفوظة وبانتظار رد الصيدلي. يمكنك إرسال رسائل إضافية في أي وقت حتى وإن كان الصيدلي غير متصل.'
-                  : 'Your message is saved and waiting for the pharmacist. You can keep sending messages even when offline.'}
+                  ? 'رسائلك محفوظة وبانتظار رد الصيدلي. يمكنك العودة في أي وقت لمتابعة الرد.'
+                  : 'Your messages are saved and waiting for a pharmacist reply.'}
               </span>
             </div>
           )}
-
           {activeConv?.status === 'closed' && (
-            <div className="px-4 py-2.5 bg-[#EEF2F6] border-b border-[#D4DEE6] text-[#536878] text-xs">
+            <div className="px-4 py-2 bg-[#EEF2F6] border-b border-[#D4DEE6] text-[#536878] text-xs">
               {isRtl
-                ? 'تم إغلاق هذه المحادثة. إرسال رسالة جديدة سيعيد فتحها تلقائياً للصيدلي.'
-                : 'This conversation is closed. Sending a new message will reopen it for the pharmacist.'}
+                ? 'هذه المحادثة مغلقة حالياً. إرسال رسالة جديدة سيعيد فتحها تلقائياً.'
+                : 'This conversation is closed. Sending a message will reopen it.'}
             </div>
           )}
 
-          {/* Messages Feed */}
-          <div className="p-4 space-y-3 min-h-[300px] max-h-[58vh] overflow-y-auto bg-[#F5F9FC]">
+          {/* Messages Stream */}
+          <div className="p-3.5 sm:p-4 space-y-3 min-h-[320px] max-h-[58vh] overflow-y-auto bg-[#F5F9FC]">
             {hasMore && (
               <div className="text-center">
                 <button
                   type="button"
                   disabled={loadingOlder}
                   onClick={() =>
-                    void loadMessages(activeConvId, activeSession.accessToken, {
+                    void loadMessages(activeConvId, accountPointer.accessToken, {
                       older: true,
                       before: nextBefore,
                     })
                   }
-                  className="min-h-[38px] px-4 rounded-xl bg-white border border-[#DCE7EE] text-xs font-bold text-[#1D6F8A] inline-flex items-center gap-1.5"
+                  className="min-h-[36px] px-4 rounded-xl bg-white border border-[#DCE7EE] text-xs font-bold text-[#1D6F8A] inline-flex items-center gap-1.5"
                 >
                   {loadingOlder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{isRtl ? 'تحميل رسائل أقدم' : 'Load older messages'}</span>
+                  <span>{isRtl ? 'تحميل رسائل أقدم' : 'Load older'}</span>
                 </button>
               </div>
             )}
@@ -982,7 +1052,7 @@ export function ChatPage() {
                 <span>{threadError}</span>
                 <button
                   type="button"
-                  onClick={() => void loadMessages(activeConvId, activeSession.accessToken)}
+                  onClick={() => void loadMessages(activeConvId, accountPointer.accessToken)}
                   className="min-h-[34px] px-3 rounded-lg bg-white border border-[#E6BAC2] text-[#9E424F] font-bold"
                 >
                   {isRtl ? 'إعادة المحاولة' : 'Retry'}
@@ -996,11 +1066,14 @@ export function ChatPage() {
                 <span>{isRtl ? 'جاري تحميل الرسائل...' : 'Loading messages...'}</span>
               </div>
             ) : messages.length === 0 ? (
-              <p className="text-center text-xs text-[#6C808F] py-10">
-                {isRtl
-                  ? 'المحادثة جاهزة. اكتب سؤالك بالأسفل وسيرد عليك الصيدلي قريباً.'
-                  : 'Chat ready. Write your question below.'}
-              </p>
+              <div className="py-10 text-center space-y-2">
+                <MessageCircle className="w-9 h-9 text-[#9FB4C2] mx-auto" />
+                <p className="text-xs font-semibold text-[#536878]">
+                  {isRtl
+                    ? 'مرحباً بك! اكتب سؤالك أو أرفق منتجاً أو عرضاً من الأسفل وسيرد عليك الصيدلي قريباً.'
+                    : 'Welcome! Write your question or attach a product/offer below.'}
+                </p>
+              </div>
             ) : (
               messages.map((msg) => {
                 const isCustomer = msg.senderType === 'customer';
@@ -1010,7 +1083,7 @@ export function ChatPage() {
                     className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                      className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-xs ${
                         isCustomer
                           ? 'bg-[#1D6F8A] text-white rounded-se-sm'
                           : 'bg-white text-[#1E3140] border border-[#DCE7EE] rounded-ss-sm'
@@ -1025,9 +1098,31 @@ export function ChatPage() {
                           ? 'الصيدلي'
                           : 'Pharmacist'}
                       </p>
-                      <p>{msg.messageText}</p>
+
+                      {msg.messageText && (
+                        <p className="whitespace-pre-wrap">{msg.messageText}</p>
+                      )}
+
+                      {msg.attachment && (
+                        <ChatAttachmentCard
+                          attachment={msg.attachment}
+                          locale={locale}
+                          currency={currency}
+                          isDarkBubble={isCustomer}
+                          onNavigate={navigateCustomer}
+                        />
+                      )}
+
+                      {!isCustomer && msg.whatsappAction && (
+                        <ChatWhatsAppActionButton
+                          action={msg.whatsappAction}
+                          whatsappNumber={settings.whatsapp}
+                          locale={locale}
+                        />
+                      )}
+
                       <div
-                        className={`mt-1 flex items-center gap-1 text-[10px] tabular-nums ${
+                        className={`mt-1.5 flex items-center gap-1 text-[10px] tabular-nums ${
                           isCustomer ? 'text-white/75' : 'text-[#879AA8]'
                         }`}
                       >
@@ -1052,21 +1147,72 @@ export function ChatPage() {
             onSubmit={(e) => void handleSendMessage(e)}
             className="p-3 border-t border-[#DCE7EE] bg-white space-y-2"
           >
+            {pendingAttachment && (
+              <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#EDF5F9] border border-[#CFE0EA]">
+                <div className="flex items-center gap-2 min-w-0">
+                  {pendingAttachment.ref.type === 'product' ? (
+                    <Package className="w-4 h-4 text-[#1D6F8A] shrink-0" />
+                  ) : (
+                    <Tag className="w-4 h-4 text-[#8C5B12] shrink-0" />
+                  )}
+                  <span className="text-xs font-bold text-[#1E3140] truncate">
+                    {pendingAttachment.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingAttachment(null)}
+                  className="p-1 rounded-lg hover:bg-white text-[#536878]"
+                  aria-label={isRtl ? 'إزالة المرفق' : 'Remove attachment'}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {sendError && (
               <p className="text-xs text-[#9E424F] font-semibold px-1">{sendError}</p>
             )}
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setPickerMode('product')}
+                className="min-h-[34px] px-2.5 rounded-lg bg-[#EFF5F9] hover:bg-[#E1ECF4] text-[#1D6F8A] text-[11px] font-bold inline-flex items-center gap-1"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'إرفاق منتج' : 'Attach product'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerMode('offer')}
+                className="min-h-[34px] px-2.5 rounded-lg bg-[#FDF4E6] hover:bg-[#F9E9CE] text-[#8C5B12] text-[11px] font-bold inline-flex items-center gap-1"
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'إرفاق عرض' : 'Attach offer'}</span>
+              </button>
+            </div>
+
             <div className="flex items-end gap-2">
               <textarea
                 rows={2}
                 maxLength={2000}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder={isRtl ? 'اكتب رسالتك للصيدلي...' : 'Write a message...'}
+                placeholder={
+                  pendingAttachment
+                    ? isRtl
+                      ? 'أضف رسالة اختيارية مع المرفق...'
+                      : 'Optional note with attachment...'
+                    : isRtl
+                    ? 'اكتب رسالتك للصيدلي...'
+                    : 'Write a message...'
+                }
                 className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm resize-none"
               />
               <button
                 type="submit"
-                disabled={sending || !draft.trim()}
+                disabled={sending || (!draft.trim() && !pendingAttachment)}
                 className="min-h-[48px] min-w-[48px] px-4 rounded-xl bg-[#267E66] hover:bg-[#1E6652] disabled:opacity-50 text-white font-bold inline-flex items-center justify-center gap-1.5 btn-press shrink-0"
                 aria-label={isRtl ? 'إرسال' : 'Send'}
               >
@@ -1077,18 +1223,140 @@ export function ChatPage() {
                 )}
               </button>
             </div>
-            <div className="flex items-center justify-between text-[11px] text-[#879AA8] px-1">
-              <span>{draft.length}/2000</span>
+            <p className="text-[11px] text-[#879AA8] px-1">{draft.length}/2000</p>
+          </form>
+        </div>
+      )}
+
+      {/* Optional Username Modal */}
+      {usernameModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F2433]/45 flex items-center justify-center p-4"
+          onClick={() => setUsernameModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleSaveUsername(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-2xl border border-[#DCE7EE] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#1E3140]">
+                {isRtl ? 'اسم المستخدم (اختياري)' : 'Optional Username'}
+              </h3>
               <button
                 type="button"
-                onClick={() => handleForgetLocalSession(activeConvId)}
-                className="underline hover:text-[#9E424F]"
+                onClick={() => setUsernameModalOpen(false)}
+                className="p-1 rounded-lg bg-[#F0F5F9]"
               >
-                {isRtl ? 'إزالة من هذا الجهاز فقط' : 'Remove from this device'}
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6C808F]">
+              {isRtl
+                ? 'يمكنك ترك الاسم فارغاً للمتابعة كزائر، أو إدخال اسم يساعد الصيدلي على تمييز محادثتك.'
+                : 'Leave blank to remain anonymous, or enter a display name.'}
+            </p>
+            <input
+              type="text"
+              maxLength={60}
+              value={usernameDraft}
+              onChange={(e) => setUsernameDraft(e.target.value)}
+              placeholder={isRtl ? 'مثال: أحمد، أم محمد...' : 'e.g. Sara...'}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#DCE7EE] bg-[#F7FAFC] text-sm"
+            />
+            {usernameError && (
+              <p className="text-xs text-[#9E424F] font-semibold">{usernameError}</p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={savingUsername}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#1D6F8A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                {savingUsername && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isRtl ? 'حفظ' : 'Save'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUsernameModalOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-[#F0F5F9] text-[#354B5C] text-xs font-bold"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
               </button>
             </div>
           </form>
         </div>
+      )}
+
+      {/* Secret Account Recovery Code Modal */}
+      {recoveryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F2433]/45 flex items-center justify-center p-4"
+          onClick={() => setRecoveryModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-[#DCE7EE] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#1E3140]">
+                {isRtl ? 'رمز استعادة الحساب السري' : 'Secret Account Recovery Code'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRecoveryModalOpen(false)}
+                className="p-1 rounded-lg bg-[#F0F5F9]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6C808F] leading-relaxed">
+              {isRtl
+                ? 'احتفظ بهذا الرمز بشكل خاص ولا تشاركه مع أي شخص. يتيح لك استعادة حسابك وجميع محادثاتك من أي جهاز آخر.'
+                : 'Keep this code private. It restores your account and all conversations on another device.'}
+            </p>
+            <div
+              dir="ltr"
+              className="p-3 rounded-xl bg-[#F7FAFC] border border-[#DCE7EE] text-[11px] font-mono break-all select-all text-[#1E3140]"
+            >
+              {fullRecoveryCode}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyRecoveryCode()}
+              className="w-full min-h-[44px] rounded-xl bg-[#267E66] hover:bg-[#1E6652] text-white text-xs font-bold inline-flex items-center justify-center gap-2"
+            >
+              {copiedCode ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              <span>
+                {copiedCode
+                  ? isRtl
+                    ? 'تم النسخ!'
+                    : 'Copied!'
+                  : isRtl
+                  ? 'نسخ رمز الاستعادة'
+                  : 'Copy Recovery Code'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Product / Offer Attachment Picker Modal */}
+      {pickerMode && (
+        <ChatAttachmentPickerModal
+          mode={pickerMode}
+          products={products}
+          offers={offers}
+          promotions={promotions}
+          promoCarouselItems={promoCarouselItems}
+          locale={locale}
+          currency={currency}
+          onClose={() => setPickerMode(null)}
+          onSelect={(ref, name, imageUrl) => {
+            setPendingAttachment({ref, name, imageUrl});
+            setPickerMode(null);
+          }}
+        />
       )}
     </div>
   );
