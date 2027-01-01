@@ -102,6 +102,18 @@ export const ORDER_STATUS_META: Record<
   OrderStatus,
   {labelAr: string; labelEn: string; textClass: string; bgClass: string}
 > = {
+  new: {
+    labelAr: 'جديد',
+    labelEn: 'New',
+    textClass: 'text-[#1D6F8A]',
+    bgClass: 'bg-[#E5F1F6]',
+  },
+  awaiting_confirmation: {
+    labelAr: 'بانتظار تأكيد الصيدلي',
+    labelEn: 'Awaiting Confirmation',
+    textClass: 'text-[#8C5B12]',
+    bgClass: 'bg-[#FDF4E6]',
+  },
   pending: {
     labelAr: 'قيد المراجعة',
     labelEn: 'Pending',

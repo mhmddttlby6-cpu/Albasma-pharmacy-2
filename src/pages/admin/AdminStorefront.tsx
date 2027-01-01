@@ -33,8 +33,12 @@ import {
 } from '../../types/pharmacy';
 import {LogoMark, ProductImage} from '../../components/Shared';
 import {PromoCarouselEditor} from '../../components/admin/PromoCarouselEditor';
+import {PromoStripEditor} from '../../components/admin/PromoStripEditor';
+import {VisualStorefrontEditor} from '../../components/admin/VisualStorefrontEditor';
 
 type StorefrontTab =
+  | 'visual'
+  | 'promo_strip'
   | 'promo_carousel'
   | 'layout'
   | 'sizes'
@@ -71,7 +75,7 @@ export function AdminStorefront() {
   } = usePharmacy();
   const isRtl = locale === 'ar';
 
-  const [tab, setTab] = useState<StorefrontTab>('promo_carousel');
+  const [tab, setTab] = useState<StorefrontTab>('visual');
   const [draft, setDraft] = useState<StorefrontConfig>(storefrontConfig || DEFAULT_STOREFRONT_CONFIG);
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -160,6 +164,8 @@ export function AdminStorefront() {
   };
 
   const tabs: {id: StorefrontTab; label: string; icon: typeof Palette}[] = [
+    {id: 'visual', label: 'تصميم واجهة المتجر', icon: Palette},
+    {id: 'promo_strip', label: 'الشريط أسفل الشعار', icon: Sliders},
     {id: 'promo_carousel', label: 'الشرائح الترويجية', icon: Sliders},
     {id: 'layout', label: 'التخطيط والأقسام', icon: LayoutTemplate},
     {id: 'sizes', label: 'الأحجام والأبعاد', icon: Maximize2},
@@ -226,6 +232,12 @@ export function AdminStorefront() {
           );
         })}
       </div>
+
+      {/* === TAB 0: VISUAL STOREFRONT EDITOR === */}
+      {tab === 'visual' && <VisualStorefrontEditor />}
+
+      {/* === TAB 0.5: PROMO STRIP UNDER LOGO EDITOR === */}
+      {tab === 'promo_strip' && <PromoStripEditor />}
 
       {/* === TAB 1: PROMO CAROUSEL EDITOR === */}
       {tab === 'promo_carousel' && <PromoCarouselEditor />}

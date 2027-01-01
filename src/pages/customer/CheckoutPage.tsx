@@ -12,6 +12,13 @@ import {
 import {usePharmacy} from '../../context/PharmacyContext';
 import {formatCurrency} from '../../utils/format';
 import {
+  isPricePubliclyVisible,
+  PRICE_ON_INQUIRY_AR,
+  PRICE_ON_INQUIRY_EN,
+} from '../../utils/productMeta';
+import {createWhatsAppOrderRecord, loadSavedChatAccount} from '../../services/chatApi';
+import {createOrderIdempotencyKey} from '../../utils/checkoutPricing';
+import {
   buildOfficialWhatsAppUrl,
   buildWhatsAppOrderMessage,
   getEffectiveWhatsAppNumber,
@@ -50,15 +57,39 @@ export function CheckoutPage() {
           quantity: l.quantity,
           unitPrice,
           lineTotal,
+          priceVisible: isPricePubliclyVisible(l.product),
         };
       }),
     [smartCart.lines, isRtl],
   );
 
-  const productsTotal = useMemo(
-    () => roundMoney(waItems.reduce((sum, item) => sum + item.lineTotal, 0)),
+  const hasHiddenPriceItems = useMemo(
+    () => waItems.some((item) => item.priceVisible === false),
     [waItems],
   );
+
+  const productsTotal = useMemo(
+    () =>
+      roundMoney(
+        waItems.reduce(
+          (sum, item) => (item.priceVisible === false ? sum : sum + item.lineTotal),
+          0,
+        ),
+      ),
+    [waItems],
+  );
+
+  const cartSignature = useMemo(
+    () => waItems.map((it) => `${it.productId}:${it.quantity}`).join('|'),
+    [waItems],
+  );
+  const idempotencyKeyRef = React.useRef<{sig: string; key: string}>({sig: '', key: ''});
+  const getStableIdempotencyKey = () => {
+    if (idempotencyKeyRef.current.sig !== cartSignature || !idempotencyKeyRef.current.key) {
+      idempotencyKeyRef.current = {sig: cartSignature, key: createOrderIdempotencyKey()};
+    }
+    return idempotencyKeyRef.current.key;
+  };
 
   const waMessage = useMemo(() => {
     if (waItems.length === 0) return '';
@@ -166,7 +197,11 @@ export function CheckoutPage() {
                   <div className="flex-1 min-w-0 space-y-1">
                     <p className="text-sm font-bold text-[#1E3140] line-clamp-2">{name}</p>
                     <p className="text-xs text-[#6C808F] tabular-nums">
-                      {isRtl
+                      {!isPricePubliclyVisible(line.product)
+                        ? isRtl
+                          ? PRICE_ON_INQUIRY_AR
+                          : PRICE_ON_INQUIRY_EN
+                        : isRtl
                         ? `سعر الوحدة: ${cur(unitPrice)}`
                         : `Unit: ${cur(unitPrice)}`}
                     </p>
@@ -205,7 +240,11 @@ export function CheckoutPage() {
                   </div>
                   <div className="text-end shrink-0">
                     <span className="block text-sm font-extrabold text-[#1E3140] tabular-nums">
-                      {cur(lineTotal)}
+                      {!isPricePubliclyVisible(line.product)
+                        ? isRtl
+                          ? PRICE_ON_INQUIRY_AR
+                          : PRICE_ON_INQUIRY_EN
+                        : cur(lineTotal)}
                     </span>
                   </div>
                 </div>
@@ -213,12 +252,23 @@ export function CheckoutPage() {
             })}
           </div>
 
-          <div className="pt-4 border-t border-[#DCE7EE] flex items-center justify-between">
+          <div className="pt-4 border-t border-[#DCE7EE] flex items-center justify-between gap-3">
             <span className="text-base font-bold text-[#1E3140]">
               {isRtl ? 'إجمالي المنتجات' : 'Products Total'}
             </span>
-            <span className="text-xl font-extrabold text-[#1D6F8A] tabular-nums">
-              {cur(productsTotal)}
+            <span className="text-end">
+              <span className="block text-xl font-extrabold text-[#1D6F8A] tabular-nums">
+                {hasHiddenPriceItems && productsTotal === 0
+                  ? isRtl
+                    ? PRICE_ON_INQUIRY_AR
+                    : PRICE_ON_INQUIRY_EN
+                  : cur(productsTotal)}
+              </span>
+              {hasHiddenPriceItems && productsTotal > 0 && (
+                <span className="block text-xs font-semibold text-[#6C808F]">
+                  + {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                </span>
+              )}
             </span>
           </div>
         </section>
@@ -254,14 +304,25 @@ export function CheckoutPage() {
                 href={waOrderUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() =>
+                onClick={() => {
+                  const savedAcc = loadSavedChatAccount();
+                  void createWhatsAppOrderRecord(
+                    {
+                      idempotencyKey: getStableIdempotencyKey(),
+                      whatsappMessage: waMessage,
+                      items: waItems.map((it) => ({productId: it.productId, quantity: it.quantity})),
+                    },
+                    savedAcc?.accessToken,
+                  ).catch(() => {
+                    // Non-blocking: customer can still send via WhatsApp even if offline
+                  });
                   notify(
                     isRtl
-                      ? 'تم فتح مسودة الطلب في واتساب — الطلب لا يُؤكد إلا بعد إرسال الرسالة وتأكيد الصيدلي.'
-                      : 'WhatsApp draft opened — order is pending until sent and confirmed.',
+                      ? 'تم فتح مسودة الطلب في واتساب وحفظ طلب مبدئي بانتظار التأكيد — لا يُؤكد إلا بعد رد الصيدلي.'
+                      : 'WhatsApp draft opened — order is pending until confirmed by the pharmacist.',
                     'info',
-                  )
-                }
+                  );
+                }}
                 className="btn-press w-full min-h-[50px] px-4 rounded-xl bg-[#1E7A46] hover:bg-[#176238] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
               >
                 <MessageCircle className="w-5 h-5 shrink-0" />

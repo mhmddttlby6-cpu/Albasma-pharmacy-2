@@ -11,6 +11,8 @@ import type {
   ChatMessagesPage,
   ChatSessionPointer,
   ChatWhatsAppActionInput,
+  CustomerGiftPointsSummary,
+  Order,
 } from '../types/pharmacy';
 
 /**
@@ -522,3 +524,51 @@ export function showBrowserChatNotification(title: string, body: string): void {
     // Some mobile webviews disallow Notification constructor even if permission granted
   }
 }
+
+/* ---------------- Customer WhatsApp Orders & Gift Points ---------------- */
+
+export async function createWhatsAppOrderRecord(
+  input: {
+    idempotencyKey: string;
+    customerName?: string;
+    customerPhone?: string;
+    deliveryAddress?: string;
+    notes?: string;
+    whatsappMessage: string;
+    items: Array<{ productId: string; quantity: number }>;
+  },
+  accessToken?: string,
+): Promise<{
+  id: string;
+  status: string;
+  customerId?: string;
+  source?: string;
+  subtotal?: number;
+  total?: number;
+  hasHiddenPriceItems?: boolean;
+  deduplicated?: boolean;
+}> {
+  return customerChatFetch('/api/orders/whatsapp', {
+    method: 'POST',
+    accessToken,
+    body: input,
+  });
+}
+
+export async function fetchMyOrders(accessToken: string): Promise<Order[]> {
+  const res = await customerChatFetch<Order[] | { orders?: Order[] }>('/api/orders/my', {
+    method: 'GET',
+    accessToken,
+  });
+  if (Array.isArray(res)) return res;
+  if (res && Array.isArray(res.orders)) return res.orders;
+  return [];
+}
+
+export async function fetchMyGiftPoints(accessToken: string): Promise<CustomerGiftPointsSummary> {
+  return customerChatFetch<CustomerGiftPointsSummary>('/api/gift-points/my', {
+    method: 'GET',
+    accessToken,
+  });
+}
+

@@ -45,6 +45,13 @@ export const ALLOWED_ADMIN_SETTING_KEYS = new Set<string>([
   'brands',
   'promoCarouselItems',
   'storefrontConfig',
+  'storefrontPublished',
+  'storefrontDraft',
+  'storefrontVersions',
+  'productMeta',
+  'offerMeta',
+  'promoStripItems',
+  'promoStripSettings',
   'giftPointsConfig',
   'categoryMeta',
   // Public business WhatsApp number managed centrally from Admin Settings
@@ -405,6 +412,30 @@ export function validateSettingEntry(key: string, value: unknown): { key: string
 
   if (safeKey === 'storefrontConfig') {
     return { key: safeKey, value: validateStorefrontConfigSetting(value) };
+  }
+
+  if (safeKey === 'productMeta') {
+    return { key: safeKey, value: validateProductMetaSetting(value) };
+  }
+
+  if (safeKey === 'offerMeta') {
+    return { key: safeKey, value: validateOfferMetaSetting(value) };
+  }
+
+  if (safeKey === 'promoStripItems') {
+    return { key: safeKey, value: validatePromoStripItemsSetting(value) };
+  }
+
+  if (safeKey === 'promoStripSettings') {
+    return { key: safeKey, value: validatePromoStripSettingsSetting(value) };
+  }
+
+  if (safeKey === 'storefrontPublished' || safeKey === 'storefrontDraft') {
+    return { key: safeKey, value: validateVisualStorefrontSetting(value, safeKey) };
+  }
+
+  if (safeKey === 'storefrontVersions') {
+    return { key: safeKey, value: validateStorefrontVersionsSetting(value) };
   }
 
   if (safeKey === 'giftPointsConfig') {
@@ -1621,3 +1652,400 @@ export function validateChatPagination(url: URL): { limit: number; before: strin
   return { limit, before };
 }
 
+// ─── Comprehensive Storefront, Meta, Promo Strip, Visual Editor, Orders & Gift Points Validators ───
+
+const ALLOWED_AUDIENCE_FILTERS = new Set(['men', 'women', 'children', 'seniors', 'babies_diapers']);
+
+export function validateProductMetaSetting(value: unknown): string {
+  const parsed = parseJsonSettingInput(value, 'productMeta');
+  if (parsed === null) return '{}';
+  const obj = asRecord(parsed, 'productMeta');
+  const keys = Object.keys(obj);
+  if (keys.length > 500) {
+    throw new ValidationError('productMeta', 'Cannot exceed 500 product metadata entries.');
+  }
+  const out: Record<string, unknown> = {};
+  for (const rawId of keys) {
+    const id = requireSafeId(rawId, `productMeta.${rawId}`, 120);
+    const entry = asRecord(obj[rawId], `productMeta.${id}`);
+    const clean: Record<string, unknown> = {};
+    if (Array.isArray(entry.audiences)) {
+      const auds: string[] = [];
+      for (const a of entry.audiences) {
+        const s = String(a || '').trim().toLowerCase();
+        if (ALLOWED_AUDIENCE_FILTERS.has(s) && !auds.includes(s)) auds.push(s);
+      }
+      clean.audiences = auds;
+    }
+    if (entry.priceVisible !== undefined) {
+      clean.priceVisible = requireStrictBoolean(entry.priceVisible, `productMeta.${id}.priceVisible`);
+    }
+    if (entry.deliveryEligible !== undefined) {
+      clean.deliveryEligible = requireStrictBoolean(entry.deliveryEligible, `productMeta.${id}.deliveryEligible`);
+    }
+    if (entry.giftPointsEnabled !== undefined) {
+      clean.giftPointsEnabled = requireStrictBoolean(entry.giftPointsEnabled, `productMeta.${id}.giftPointsEnabled`);
+    }
+    if (entry.giftPointsValue !== undefined && entry.giftPointsValue !== null && entry.giftPointsValue !== '') {
+      clean.giftPointsValue = clampInt(entry.giftPointsValue, `productMeta.${id}.giftPointsValue`, 0, 100000, 0);
+    }
+    out[id] = clean;
+  }
+  const serialized = JSON.stringify(out);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('productMeta', 'Serialized productMeta exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+export function validateOfferMetaSetting(value: unknown): string {
+  const parsed = parseJsonSettingInput(value, 'offerMeta');
+  if (parsed === null) return '{}';
+  const obj = asRecord(parsed, 'offerMeta');
+  const keys = Object.keys(obj);
+  if (keys.length > 300) {
+    throw new ValidationError('offerMeta', 'Cannot exceed 300 offer metadata entries.');
+  }
+  const out: Record<string, unknown> = {};
+  for (const rawId of keys) {
+    const id = requireSafeId(rawId, `offerMeta.${rawId}`, 120);
+    const entry = asRecord(obj[rawId], `offerMeta.${id}`);
+    const clean: Record<string, unknown> = {};
+    if (entry.giftPointsEnabled !== undefined) {
+      clean.giftPointsEnabled = requireStrictBoolean(entry.giftPointsEnabled, `offerMeta.${id}.giftPointsEnabled`);
+    }
+    if (entry.giftPointsValue !== undefined && entry.giftPointsValue !== null && entry.giftPointsValue !== '') {
+      clean.giftPointsValue = clampInt(entry.giftPointsValue, `offerMeta.${id}.giftPointsValue`, 0, 100000, 0);
+    }
+    if (entry.image !== undefined) {
+      clean.image = rejectDataUrlImage(entry.image, `offerMeta.${id}.image`);
+    }
+    out[id] = clean;
+  }
+  const serialized = JSON.stringify(out);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('offerMeta', 'Serialized offerMeta exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+const ALLOWED_PROMO_STRIP_KINDS = new Set([
+  'image',
+  'image_text',
+  'product',
+  'offer',
+  'discount',
+  'bundle',
+  'event',
+]);
+
+const ALLOWED_PROMO_STRIP_DESTINATIONS = new Set([
+  'category',
+  'subcategory',
+  'product',
+  'offer',
+  'bundle',
+  'search',
+  'chat',
+  'route',
+]);
+
+function sanitizeSafeRouteOrUrl(raw: unknown, field: string): string {
+  if (raw === undefined || raw === null) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  if (s.length > 500) {
+    throw new ValidationError(field, `Field "${field}" is too long.`);
+  }
+  if (/^(javascript|data|vbscript):/i.test(s) || s.startsWith('//')) {
+    throw new ValidationError(field, 'Unsafe destination URL.');
+  }
+  if (s.startsWith('/') || s.startsWith('https://')) {
+    return s;
+  }
+  throw new ValidationError(field, 'Destination must start with "/" or "https://".');
+}
+
+export function validatePromoStripItemsSetting(value: unknown): string {
+  const parsed = parseJsonSettingInput(value, 'promoStripItems');
+  if (parsed === null) return '[]';
+  if (!Array.isArray(parsed)) {
+    throw new ValidationError('promoStripItems', 'promoStripItems must be a JSON array.');
+  }
+  if (parsed.length > 30) {
+    throw new ValidationError('promoStripItems', 'Cannot exceed 30 promo strip items.');
+  }
+  const seen = new Set<string>();
+  const sanitized = parsed.map((entry, idx) => {
+    const obj = asRecord(entry, `promoStripItems[${idx}]`);
+    const id = requireSafeId(obj.id, `promoStripItems[${idx}].id`, 120);
+    if (seen.has(id)) {
+      throw new ValidationError(`promoStripItems[${idx}].id`, `Duplicate promo strip item id "${id}".`);
+    }
+    seen.add(id);
+    const kind = String(obj.kind ?? 'image_text').trim().toLowerCase();
+    if (!ALLOWED_PROMO_STRIP_KINDS.has(kind)) {
+      throw new ValidationError(`promoStripItems[${idx}].kind`, `Invalid promo strip kind "${kind}".`);
+    }
+    const destinationType = String(obj.destinationType ?? 'route').trim().toLowerCase();
+    if (!ALLOWED_PROMO_STRIP_DESTINATIONS.has(destinationType)) {
+      throw new ValidationError(`promoStripItems[${idx}].destinationType`, `Invalid destinationType "${destinationType}".`);
+    }
+    const destinationValue =
+      destinationType === 'route'
+        ? sanitizeSafeRouteOrUrl(obj.destinationValue, `promoStripItems[${idx}].destinationValue`)
+        : (optionalText(obj.destinationValue, `promoStripItems[${idx}].destinationValue`, 300) ?? '');
+
+    return {
+      id,
+      kind,
+      titleAr: optionalText(obj.titleAr, `promoStripItems[${idx}].titleAr`, 100) ?? '',
+      subtitleAr: optionalText(obj.subtitleAr, `promoStripItems[${idx}].subtitleAr`, 160) ?? '',
+      badgeAr: optionalText(obj.badgeAr, `promoStripItems[${idx}].badgeAr`, 40) ?? '',
+      imageUrl: rejectDataUrlImage(obj.imageUrl, `promoStripItems[${idx}].imageUrl`),
+      bgColor: sanitizeHexColor(obj.bgColor, `promoStripItems[${idx}].bgColor`, '#F0F9FF'),
+      textColor: sanitizeHexColor(obj.textColor, `promoStripItems[${idx}].textColor`, '#0F2433'),
+      accentColor: sanitizeHexColor(obj.accentColor, `promoStripItems[${idx}].accentColor`, '#1D6F8A'),
+      destinationType,
+      destinationValue,
+      chatPrefillMessage: optionalText(obj.chatPrefillMessage, `promoStripItems[${idx}].chatPrefillMessage`, 500) ?? '',
+      enabled: obj.enabled === undefined ? true : requireStrictBoolean(obj.enabled, `promoStripItems[${idx}].enabled`),
+      order: obj.order === undefined ? idx + 1 : requireNonNegativeInteger(obj.order, `promoStripItems[${idx}].order`),
+    };
+  });
+
+  const serialized = JSON.stringify(sanitized);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('promoStripItems', 'Serialized promoStripItems exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+export function validatePromoStripSettingsSetting(value: unknown): string {
+  const parsed = parseJsonSettingInput(value, 'promoStripSettings');
+  if (parsed === null) return '{}';
+  const obj = asRecord(parsed, 'promoStripSettings');
+  const out = {
+    enabled: obj.enabled === undefined ? true : requireStrictBoolean(obj.enabled, 'promoStripSettings.enabled'),
+    autoplay: obj.autoplay === undefined ? true : requireStrictBoolean(obj.autoplay, 'promoStripSettings.autoplay'),
+    intervalMs: clampInt(obj.intervalMs, 'promoStripSettings.intervalMs', 1500, 15000, 4000),
+    heightPx: clampInt(obj.heightPx, 'promoStripSettings.heightPx', 44, 180, 68),
+    cardWidthPx: clampInt(obj.cardWidthPx, 'promoStripSettings.cardWidthPx', 120, 420, 210),
+    borderRadiusPx: clampInt(obj.borderRadiusPx, 'promoStripSettings.borderRadiusPx', 0, 32, 12),
+    showArrows: obj.showArrows === undefined ? true : requireStrictBoolean(obj.showArrows, 'promoStripSettings.showArrows'),
+  };
+  return JSON.stringify(out);
+}
+
+const ALLOWED_VISUAL_ICON_SHAPES = new Set(['none', 'circle', 'rounded', 'square']);
+const ALLOWED_VISUAL_KINDS = new Set(['text', 'icon', 'image', 'button', 'banner', 'section']);
+
+function sanitizeVisualOverride(raw: unknown, field: string): Record<string, unknown> {
+  const obj = asRecord(raw, field);
+  const out: Record<string, unknown> = {};
+  if (obj.text !== undefined) out.text = optionalText(obj.text, `${field}.text`, 300) ?? '';
+  if (obj.hidden !== undefined) out.hidden = requireStrictBoolean(obj.hidden, `${field}.hidden`);
+  if (obj.deleted !== undefined) out.deleted = requireStrictBoolean(obj.deleted, `${field}.deleted`);
+  if (obj.fontSizePx !== undefined && obj.fontSizePx !== null && obj.fontSizePx !== '') {
+    out.fontSizePx = clampInt(obj.fontSizePx, `${field}.fontSizePx`, 10, 56, 16);
+  }
+  if (obj.fontWeight !== undefined && obj.fontWeight !== null && obj.fontWeight !== '') {
+    const fw = clampInt(obj.fontWeight, `${field}.fontWeight`, 300, 900, 600);
+    out.fontWeight = Math.round(fw / 100) * 100;
+  }
+  if (obj.textColor !== undefined && obj.textColor !== '') out.textColor = sanitizeHexColor(obj.textColor, `${field}.textColor`, '#0F2433');
+  if (obj.iconColor !== undefined && obj.iconColor !== '') out.iconColor = sanitizeHexColor(obj.iconColor, `${field}.iconColor`, '#1D6F8A');
+  if (obj.bgColor !== undefined && obj.bgColor !== '') out.bgColor = sanitizeHexColor(obj.bgColor, `${field}.bgColor`, '#FFFFFF');
+  if (obj.borderColor !== undefined && obj.borderColor !== '') out.borderColor = sanitizeHexColor(obj.borderColor, `${field}.borderColor`, '#E2E8F0');
+  if (obj.borderRadiusPx !== undefined && obj.borderRadiusPx !== null && obj.borderRadiusPx !== '') {
+    out.borderRadiusPx = clampInt(obj.borderRadiusPx, `${field}.borderRadiusPx`, 0, 48, 12);
+  }
+  if (obj.iconSizePx !== undefined && obj.iconSizePx !== null && obj.iconSizePx !== '') {
+    out.iconSizePx = clampInt(obj.iconSizePx, `${field}.iconSizePx`, 12, 72, 22);
+  }
+  if (obj.iconShape !== undefined && obj.iconShape !== '') {
+    const shape = String(obj.iconShape).trim().toLowerCase();
+    if (!ALLOWED_VISUAL_ICON_SHAPES.has(shape)) {
+      throw new ValidationError(`${field}.iconShape`, `Invalid iconShape "${shape}".`);
+    }
+    out.iconShape = shape;
+  }
+  if (obj.imageUrl !== undefined) {
+    out.imageUrl = rejectDataUrlImage(obj.imageUrl, `${field}.imageUrl`);
+  }
+  if (obj.widthPx !== undefined && obj.widthPx !== null && obj.widthPx !== '') {
+    out.widthPx = clampInt(obj.widthPx, `${field}.widthPx`, 24, 1200, 200);
+  }
+  if (obj.heightPx !== undefined && obj.heightPx !== null && obj.heightPx !== '') {
+    out.heightPx = clampInt(obj.heightPx, `${field}.heightPx`, 20, 600, 48);
+  }
+  if (obj.offsetX !== undefined && obj.offsetX !== null && obj.offsetX !== '') {
+    out.offsetX = clampInt(obj.offsetX, `${field}.offsetX`, -400, 400, 0);
+  }
+  if (obj.offsetY !== undefined && obj.offsetY !== null && obj.offsetY !== '') {
+    out.offsetY = clampInt(obj.offsetY, `${field}.offsetY`, -400, 400, 0);
+  }
+  return out;
+}
+
+function sanitizeVisualPayloadObj(raw: unknown, field: string): Record<string, unknown> {
+  const obj = asRecord(raw, field);
+  const elements: Record<string, unknown> = {};
+  if (obj.elements && typeof obj.elements === 'object' && !Array.isArray(obj.elements)) {
+    const elEntries = Object.entries(obj.elements as Record<string, unknown>);
+    if (elEntries.length > 150) {
+      throw new ValidationError(`${field}.elements`, 'Cannot exceed 150 visual element overrides.');
+    }
+    for (const [k, v] of elEntries) {
+      const safeKey = requireSafeId(k, `${field}.elements.${k}`, 100);
+      elements[safeKey] = sanitizeVisualOverride(v, `${field}.elements.${safeKey}`);
+    }
+  }
+  const sectionOrder: string[] = [];
+  if (Array.isArray(obj.sectionOrder)) {
+    for (const rawKey of obj.sectionOrder.slice(0, 20)) {
+      const k = requireSafeId(rawKey, `${field}.sectionOrder[]`, 80);
+      if (!sectionOrder.includes(k)) sectionOrder.push(k);
+    }
+  }
+  const duplicates: Array<Record<string, unknown>> = [];
+  if (Array.isArray(obj.duplicates)) {
+    for (let i = 0; i < Math.min(30, obj.duplicates.length); i++) {
+      const d = asRecord(obj.duplicates[i], `${field}.duplicates[${i}]`);
+      const id = requireSafeId(d.id, `${field}.duplicates[${i}].id`, 100);
+      const sourceElementId = requireSafeId(d.sourceElementId, `${field}.duplicates[${i}].sourceElementId`, 100);
+      const sectionKey = requireSafeId(d.sectionKey, `${field}.duplicates[${i}].sectionKey`, 80);
+      const kind = String(d.kind ?? 'text').trim().toLowerCase();
+      if (!ALLOWED_VISUAL_KINDS.has(kind)) {
+        throw new ValidationError(`${field}.duplicates[${i}].kind`, `Invalid kind "${kind}".`);
+      }
+      const style = sanitizeVisualOverride(d.style ?? {}, `${field}.duplicates[${i}].style`);
+      duplicates.push({
+        id,
+        sourceElementId,
+        sectionKey,
+        kind,
+        label: optionalText(d.label, `${field}.duplicates[${i}].label`, 120) ?? '',
+        style,
+        order: d.order === undefined ? i + 1 : requireNonNegativeInteger(d.order, `${field}.duplicates[${i}].order`),
+      });
+    }
+  }
+  return {
+    schemaVersion: 1,
+    elements,
+    sectionOrder,
+    duplicates,
+    updatedAt: optionalText(obj.updatedAt, `${field}.updatedAt`, 40) ?? new Date().toISOString(),
+  };
+}
+
+export function validateVisualStorefrontSetting(value: unknown, field = 'storefrontPublished'): string {
+  const parsed = parseJsonSettingInput(value, field);
+  if (parsed === null) return '';
+  const sanitized = sanitizeVisualPayloadObj(parsed, field);
+  const serialized = JSON.stringify(sanitized);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError(field, `Serialized ${field} exceeds maximum length (45 KB).`);
+  }
+  return serialized;
+}
+
+export function validateStorefrontVersionsSetting(value: unknown): string {
+  const parsed = parseJsonSettingInput(value, 'storefrontVersions');
+  if (parsed === null) return '[]';
+  if (!Array.isArray(parsed)) {
+    throw new ValidationError('storefrontVersions', 'storefrontVersions must be a JSON array.');
+  }
+  const versions = parsed.slice(0, 12).map((entry, idx) => {
+    const v = asRecord(entry, `storefrontVersions[${idx}]`);
+    const versionId = requireSafeId(v.versionId, `storefrontVersions[${idx}].versionId`, 120);
+    const label = optionalText(v.label, `storefrontVersions[${idx}].label`, 100) ?? versionId;
+    const savedAt = optionalText(v.savedAt, `storefrontVersions[${idx}].savedAt`, 40) ?? new Date().toISOString();
+    const payload = sanitizeVisualPayloadObj(v.payload, `storefrontVersions[${idx}].payload`);
+    return { versionId, label, savedAt, payload };
+  });
+  const serialized = JSON.stringify(versions);
+  if (serialized.length > MAX_SETTING_VALUE_LEN) {
+    throw new ValidationError('storefrontVersions', 'Serialized storefrontVersions exceeds maximum length (45 KB).');
+  }
+  return serialized;
+}
+
+const ALLOWED_ORDER_STATUS_UPDATES = new Set([
+  'new',
+  'awaiting_confirmation',
+  'pending',
+  'preparing',
+  'confirmed',
+  'ready',
+  'delivered',
+  'cancelled',
+]);
+
+export function validateOrderStatusUpdate(input: unknown): { status: string } {
+  const obj = asRecord(input);
+  const status = String(obj.status ?? '').trim().toLowerCase();
+  if (!ALLOWED_ORDER_STATUS_UPDATES.has(status)) {
+    throw new ValidationError('status', 'حالة الطلب المحددة غير صالحة.');
+  }
+  return { status };
+}
+
+export function validateWhatsAppOrderPayload(input: unknown): {
+  idempotencyKey: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  notes: string;
+  whatsappMessage: string;
+  items: Array<{ productId: string; quantity: number }>;
+} {
+  const obj = asRecord(input);
+  const idempotencyKey = requireSafeId(obj.idempotencyKey, 'idempotencyKey', 120);
+  const customerName = optionalText(obj.customerName, 'customerName', 160) || 'عميل واتساب';
+  const customerPhone = optionalText(obj.customerPhone, 'customerPhone', 40) || '';
+  const deliveryAddress = optionalText(obj.deliveryAddress, 'deliveryAddress', 400) || '';
+  const notes = optionalText(obj.notes, 'notes', 500) || '';
+  const whatsappMessage = optionalText(obj.whatsappMessage, 'whatsappMessage', 4000) || '';
+
+  if (!Array.isArray(obj.items) || obj.items.length === 0) {
+    throw new ValidationError('items', 'يجب أن يحتوي الطلب على منتج واحد على الأقل.');
+  }
+  if (obj.items.length > 50) {
+    throw new ValidationError('items', 'لا يمكن تجاوز 50 منتجاً في الطلب الواحد.');
+  }
+  const items = obj.items.map((raw, idx) => {
+    const it = asRecord(raw, `items[${idx}]`);
+    const productId = requireSafeId(it.productId, `items[${idx}].productId`, 120);
+    const qty = parseFiniteNumber(it.quantity, `items[${idx}].quantity`);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 999) {
+      throw new ValidationError(`items[${idx}].quantity`, 'كمية المنتج يجب أن تكون عدداً صحيحاً بين 1 و 999.');
+    }
+    return { productId, quantity: qty };
+  });
+
+  return { idempotencyKey, customerName, customerPhone, deliveryAddress, notes, whatsappMessage, items };
+}
+
+export function validateGiftPointDecision(input: unknown): {
+  orderId: string;
+  sourceType: 'product' | 'offer';
+  sourceId: string;
+  approvalStatus: 'approved' | 'refused';
+  notes: string;
+} {
+  const obj = asRecord(input);
+  const orderId = requireSafeId(obj.orderId, 'orderId', 120);
+  const rawType = String(obj.sourceType ?? 'product').trim().toLowerCase();
+  if (rawType !== 'product' && rawType !== 'offer') {
+    throw new ValidationError('sourceType', 'sourceType must be product or offer.');
+  }
+  const sourceId = requireSafeId(obj.sourceId, 'sourceId', 120);
+  const rawDecision = String(obj.approvalStatus ?? '').trim().toLowerCase();
+  if (rawDecision !== 'approved' && rawDecision !== 'refused') {
+    throw new ValidationError('approvalStatus', 'قرار نقاط الهدايا يجب أن يكون approved أو refused.');
+  }
+  const notes = optionalText(obj.notes, 'notes', 500) || '';
+  return { orderId, sourceType: rawType, sourceId, approvalStatus: rawDecision, notes };
+}

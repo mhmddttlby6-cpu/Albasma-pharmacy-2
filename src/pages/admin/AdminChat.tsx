@@ -5,6 +5,8 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  CheckCircle2,
+  Gift,
   Loader2,
   MapPin,
   MessageCircle,
@@ -14,8 +16,10 @@ import {
   Send,
   ShoppingBag,
   Tag,
+  UserCircle2,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {
@@ -35,15 +39,24 @@ import {
   showBrowserChatNotification,
   updateAdminConversationStatus,
 } from '../../services/chatApi';
+import {
+  decideAdminGiftPoints,
+  fetchAdminCustomerProfile,
+  updateAdminOrderStatus,
+} from '../../services/adminApi';
+import {ORDER_STATUS_META} from '../../utils/format';
 import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 import type {
   AdminChatCustomer,
+  AdminCustomerFullProfile,
   ChatAttachmentRef,
   ChatConversation,
   ChatConversationStatus,
   ChatMessage,
   ChatWhatsAppActionInput,
   ChatWhatsAppActionPurpose,
+  GiftPointApprovalStatus,
+  OrderStatus,
 } from '../../types/pharmacy';
 
 const STATUS_BADGE: Record<ChatConversationStatus, {ar: string; en: string; cls: string}> = {
@@ -122,6 +135,10 @@ export function AdminChat() {
   const [customers, setCustomers] = useState<AdminChatCustomer[]>([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customersError, setCustomersError] = useState<string | null>(null);
+  const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
+  const [customerProfileData, setCustomerProfileData] = useState<AdminCustomerFullProfile | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [profileBusyKey, setProfileBusyKey] = useState<string | null>(null);
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<ChatConversation | null>(null);
@@ -325,6 +342,70 @@ export function AdminChat() {
         .catch(() => {
           // Non-fatal
         });
+    }
+  };
+
+  const openCustomerProfile = useCallback(async (customerId: string) => {
+    setProfileCustomerId(customerId);
+    setLoadingProfile(true);
+    setCustomerProfileData(null);
+    try {
+      const res = await fetchAdminCustomerProfile(customerId);
+      if (res.ok && res.data) {
+        setCustomerProfileData(res.data);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذّر تحميل ملف العميل.', 'warning');
+    } finally {
+      setLoadingProfile(false);
+    }
+  }, [notify]);
+
+  const handleProfileOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
+    setProfileBusyKey(`order:${orderId}`);
+    try {
+      const res = await updateAdminOrderStatus(orderId, nextStatus);
+      if (res.ok && profileCustomerId) {
+        notify(`تم تحديث حالة الطلب إلى «${ORDER_STATUS_META[nextStatus].labelAr}».`, 'success');
+        await openCustomerProfile(profileCustomerId);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذّر تحديث حالة الطلب.', 'warning');
+    } finally {
+      setProfileBusyKey(null);
+    }
+  };
+
+  const handleProfileGiftDecision = async (
+    orderId: string,
+    sourceId: string,
+    approvalStatus: GiftPointApprovalStatus,
+  ) => {
+    setProfileBusyKey(`gp:${orderId}:${sourceId}`);
+    try {
+      const res = await decideAdminGiftPoints({
+        orderId,
+        sourceType: 'product',
+        sourceId,
+        approvalStatus,
+        notes:
+          approvalStatus === 'approved'
+            ? 'موافقة العميل على نقاط الهدايا بعد التسليم'
+            : 'رفض العميل لنقاط الهدايا',
+      });
+      if (res.ok && profileCustomerId) {
+        notify(
+          approvalStatus === 'approved'
+            ? 'تم اعتماد نقاط الهدايا وإضافتها إلى سجل العميل.'
+            : 'تم تسجيل رفض العميل لنقاط الهدايا.',
+          'success',
+        );
+        await openCustomerProfile(profileCustomerId);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذّر تسجيل قرار نقاط الهدايا.', 'warning');
+    } finally {
+      setProfileBusyKey(null);
     }
   };
 
@@ -713,11 +794,9 @@ export function AdminChat() {
                   </div>
                 ) : (
                   customers.map((cust) => (
-                    <button
+                    <div
                       key={cust.customerId}
-                      type="button"
-                      onClick={() => handleSelectCustomerAccount(cust)}
-                      className="w-full text-start p-4 hover:bg-[#F7FAFC] transition-colors space-y-1.5"
+                      className="p-4 hover:bg-[#F7FAFC] transition-colors space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-bold text-[#1E3140] truncate">
@@ -737,11 +816,31 @@ export function AdminChat() {
                       <p dir="ltr" className="text-[11px] text-[#536878] font-mono text-end">
                         {cust.customerId}
                       </p>
-                      <p className="text-[10px] text-[#879AA8] tabular-nums">
-                        {isRtl ? 'آخر نشاط: ' : 'Last seen: '}
-                        {formatTime(cust.lastMessageAt || cust.lastSeenAt || cust.createdAt, locale)}
-                      </p>
-                    </button>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <p className="text-[10px] text-[#879AA8] tabular-nums">
+                          {isRtl ? 'آخر نشاط: ' : 'Last seen: '}
+                          {formatTime(cust.lastMessageAt || cust.lastSeenAt || cust.createdAt, locale)}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openCustomerProfile(cust.customerId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1D6F8A] text-white text-[11px] font-bold"
+                          >
+                            <UserCircle2 className="w-3.5 h-3.5" />
+                            <span>ملف العميل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCustomerAccount(cust)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EDF5F9] text-[#1D6F8A] text-[11px] font-bold"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>المحادثات</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   ))
                 )}
               </div>
@@ -816,6 +915,16 @@ export function AdminChat() {
                     <CheckCheck className="w-3.5 h-3.5" />
                     <span>{isRtl ? 'تحديد كمقروء' : 'Mark Read'}</span>
                   </button>
+                  {activeConv.customerId && (
+                    <button
+                      type="button"
+                      onClick={() => void openCustomerProfile(activeConv.customerId!)}
+                      className="min-h-[38px] px-3 rounded-xl bg-[#E8F2F6] text-[#1D6F8A] text-xs font-bold inline-flex items-center gap-1 btn-press"
+                    >
+                      <UserCircle2 className="w-3.5 h-3.5" />
+                      <span>{isRtl ? 'ملف العميل والطلبات' : 'Customer Profile'}</span>
+                    </button>
+                  )}
                   {activeConv.status !== 'closed' ? (
                     <button
                       type="button"
@@ -1149,6 +1258,208 @@ export function AdminChat() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Complete Admin Customer Profile Modal */}
+      {profileCustomerId && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F2433]/50 flex items-center justify-center p-4"
+          onClick={() => setProfileCustomerId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl border border-[#DCE7EE] shadow-xl p-5 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#DCE7EE]">
+              <div>
+                <h3 className="text-base font-extrabold text-[#1E3140]">ملف العميل الشامل</h3>
+                <p dir="ltr" className="text-xs font-mono text-[#1D6F8A] mt-0.5">{profileCustomerId}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileCustomerId(null)}
+                className="p-1.5 rounded-lg bg-[#F0F5F9] hover:bg-[#E2EBF0]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingProfile ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#6C808F]">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>جاري تحميل بيانات العميل...</span>
+              </div>
+            ) : !customerProfileData ? (
+              <p className="text-xs text-[#6C808F] py-6 text-center">تعذّر العثور على بيانات هذا العميل.</p>
+            ) : (
+              <>
+                {/* Account & Gift Points KPIs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="p-3 rounded-xl bg-[#F7FAFC] border border-[#DCE7EE]">
+                    <p className="text-[10px] font-bold text-[#6C808F]">اسم المستخدم</p>
+                    <p className="text-sm font-extrabold text-[#1E3140] truncate mt-0.5">
+                      {customerProfileData.customer.username}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#E6F4EF] border border-[#C6E4D9]">
+                    <p className="text-[10px] font-bold text-[#1E6652]">رصيد نقاط الهدايا</p>
+                    <p className="text-lg font-extrabold text-[#1E6652] tabular-nums">
+                      {customerProfileData.giftPoints.balance}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#EDF5F9] border border-[#CFE0EA]">
+                    <p className="text-[10px] font-bold text-[#1D6F8A]">إجمالي الطلبات</p>
+                    <p className="text-lg font-extrabold text-[#1D6F8A] tabular-nums">
+                      {customerProfileData.orders.length}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#FBEFF1] border border-[#F0D5DA]">
+                    <p className="text-[10px] font-bold text-[#9E424F]">نقاط مرفوضة</p>
+                    <p className="text-lg font-extrabold text-[#9E424F] tabular-nums">
+                      {customerProfileData.giftPoints.totalRefused}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Orders History & Status/Gift Points Actions */}
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-extrabold text-[#1E3140]">
+                    طلبات العميل ({customerProfileData.orders.length})
+                  </h4>
+                  {customerProfileData.orders.length === 0 ? (
+                    <p className="text-xs text-[#6C808F]">لا توجد طلبات مرتبطة بهذا الحساب بعد.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {customerProfileData.orders.map((ord) => (
+                        <div key={ord.id} className="p-3 rounded-xl border border-[#DCE7EE] bg-[#FBFDFF] space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-mono text-xs font-extrabold text-[#1D6F8A]">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="text-[10px] text-[#6C808F] ms-2">
+                                {formatTime(ord.createdAt, locale)}
+                              </span>
+                            </div>
+                            <select
+                              disabled={profileBusyKey === `order:${ord.id}`}
+                              value={ord.status}
+                              onChange={(e) =>
+                                void handleProfileOrderStatus(ord.id, e.target.value as OrderStatus)
+                              }
+                              className={`text-[11px] font-bold px-2 py-1 rounded-lg border ${ORDER_STATUS_META[ord.status]?.bgClass || ''} ${ORDER_STATUS_META[ord.status]?.textClass || ''}`}
+                            >
+                              {(['new', 'awaiting_confirmation', 'preparing', 'confirmed', 'delivered', 'cancelled'] as OrderStatus[]).map((s) => (
+                                <option key={s} value={s} className="bg-white text-[#1E3140]">
+                                  {ORDER_STATUS_META[s].labelAr}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {ord.items.map((it) => {
+                            const decided = customerProfileData.giftPoints.records.find(
+                              (r) => r.orderId === ord.id && r.sourceType === 'product' && r.sourceId === it.productId,
+                            );
+                            const gpKey = `gp:${ord.id}:${it.productId}`;
+                            return (
+                              <div key={it.productId} className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-[#EDF3F7]">
+                                <span>{it.nameAr} × {it.quantity}</span>
+                                {ord.status === 'delivered' ? (
+                                  decided ? (
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${decided.approvalStatus === 'approved' ? 'bg-[#E6F4EF] text-[#1E6652]' : 'bg-[#FBEFF1] text-[#9E424F]'}`}>
+                                      {decided.approvalStatus === 'approved' ? `معتمد (+${decided.points})` : 'مرفوض'}
+                                    </span>
+                                  ) : (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={profileBusyKey === gpKey}
+                                        onClick={() => void handleProfileGiftDecision(ord.id, it.productId, 'approved')}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F4EF] text-[#1E6652] text-[10px] font-bold"
+                                      >
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        <span>موافقة</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={profileBusyKey === gpKey}
+                                        onClick={() => void handleProfileGiftDecision(ord.id, it.productId, 'refused')}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#FBEFF1] text-[#9E424F] text-[10px] font-bold"
+                                      >
+                                        <XCircle className="w-3 h-3" />
+                                        <span>رفض</span>
+                                      </button>
+                                    </div>
+                                  )
+                                ) : (
+                                  <span className="text-[10px] text-[#879AA8]">تُتاح نقاط الهدايا بعد التسليم</span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Auditable Gift Points Ledger */}
+                <div className="space-y-2">
+                  <h4 className="text-xs font-extrabold text-[#1E3140] inline-flex items-center gap-1">
+                    <Gift className="w-3.5 h-3.5 text-[#267E66]" />
+                    <span>سجل نقاط الهدايا ({customerProfileData.giftPoints.records.length})</span>
+                  </h4>
+                  {customerProfileData.giftPoints.records.length === 0 ? (
+                    <p className="text-xs text-[#6C808F]">لا توجد حركات مسجلة في سجل نقاط الهدايا.</p>
+                  ) : (
+                    <div className="divide-y divide-[#EDF3F7] border border-[#DCE7EE] rounded-xl overflow-hidden">
+                      {customerProfileData.giftPoints.records.map((rec) => (
+                        <div key={rec.entryId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-white">
+                          <div>
+                            <p className="font-bold text-[#1E3140]">{rec.sourceName}</p>
+                            <p className="text-[10px] text-[#6C808F]">
+                              طلب {rec.orderId} · {formatTime(rec.decidedAt || rec.createdAt, locale)}
+                            </p>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded font-bold tabular-nums ${rec.approvalStatus === 'approved' ? 'bg-[#E6F4EF] text-[#1E6652]' : 'bg-[#FBEFF1] text-[#9E424F]'}`}>
+                            {rec.approvalStatus === 'approved' ? `+${rec.points}` : 'رفض العميل'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Conversations Quick Jump */}
+                <div className="space-y-2">
+                  <h4 className="text-xs font-extrabold text-[#1E3140]">
+                    المحادثات ({customerProfileData.conversations.length})
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {customerProfileData.conversations.map((conv) => (
+                      <button
+                        key={conv.conversationId}
+                        type="button"
+                        onClick={() => {
+                          setProfileCustomerId(null);
+                          setCustomerIdFilter(customerProfileData.customer.customerId);
+                          setSidebarTab('conversations');
+                          handleSelectConv(conv);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-[#EDF5F9] hover:bg-[#DCECF3] text-[#1D6F8A] text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[180px]">
+                          {conv.lastMessagePreview || 'فتح المحادثة'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

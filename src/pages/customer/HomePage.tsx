@@ -11,12 +11,21 @@ import {
   X,
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
-import {StorefrontSectionKey} from '../../types/pharmacy';
+import {StorefrontSectionKey, ProductAudienceFilter} from '../../types/pharmacy';
 import {searchAndRankProducts, SUGGESTED_SEARCH_QUERIES} from '../../utils/arabicSearch';
 import {useAutoCarousel} from '../../hooks/useAutoCarousel';
 import {useSwipeGuidance} from '../../hooks/useSwipeGuidance';
 import {formatCurrency} from '../../utils/format';
+import {
+  isPricePubliclyVisible,
+  PRICE_ON_INQUIRY_AR,
+  PRICE_ON_INQUIRY_EN,
+  PRODUCT_AUDIENCE_FILTERS,
+  productMatchesAudienceFilter,
+} from '../../utils/productMeta';
+import {getVisualElementStyle} from '../../utils/visualEditor';
 import {resolveProductPrice} from '../../utils/promotionsEngine';
+import {AudienceFilterBar} from '../../components/AudienceFilterBar';
 import {ProductCard} from '../../components/ProductCard';
 import {CategoryImage, ProductImage, SkeletonCard} from '../../components/Shared';
 import {TopPromoCarousel} from '../../components/TopPromoCarousel';
@@ -42,6 +51,7 @@ export function HomePage() {
     promotions,
     settings,
     storefrontConfig,
+    visualPublished,
     navigateCustomer,
     isRouteLoading,
     remoteSync,
@@ -50,6 +60,7 @@ export function HomePage() {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [selectedAudience, setSelectedAudience] = useState<ProductAudienceFilter | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const categoriesTrackRef = useRef<HTMLDivElement | null>(null);
   const featuredTrackRef = useRef<HTMLDivElement | null>(null);
@@ -94,6 +105,23 @@ export function HomePage() {
   );
 
   const allActiveProducts = useMemo(() => products.filter((p) => p.active), [products]);
+  const audienceMatches = useMemo(
+    () =>
+      selectedAudience
+        ? allActiveProducts.filter((p) => productMatchesAudienceFilter(p, selectedAudience))
+        : [],
+    [allActiveProducts, selectedAudience],
+  );
+  const audienceRemaining = useMemo(
+    () =>
+      selectedAudience
+        ? allActiveProducts.filter((p) => !productMatchesAudienceFilter(p, selectedAudience))
+        : [],
+    [allActiveProducts, selectedAudience],
+  );
+  const activeAudienceLabel = selectedAudience
+    ? PRODUCT_AUDIENCE_FILTERS.find((f) => f.id === selectedAudience)?.[isRtl ? 'labelAr' : 'labelEn'] || ''
+    : '';
   const activeCategories = useMemo(
     () => categories.filter((c) => c.active).sort((a, b) => a.order - b.order),
     [categories],
@@ -196,12 +224,25 @@ export function HomePage() {
     navigateCustomer('shop', {filter: {search: searchTerm.trim()}});
   };
 
-  const sectionOrder: StorefrontSectionKey[] =
+  const publishedOrder = visualPublished?.sectionOrder || [];
+  const baseOrder: StorefrontSectionKey[] =
     Array.isArray(cfg.sectionOrder) && cfg.sectionOrder.length > 0
       ? cfg.sectionOrder
       : DEFAULT_STOREFRONT_CONFIG.sectionOrder;
+  const sectionOrder: StorefrontSectionKey[] =
+    publishedOrder.length > 0
+      ? [
+          ...(publishedOrder.filter((k) => baseOrder.includes(k as StorefrontSectionKey)) as StorefrontSectionKey[]),
+          ...baseOrder.filter((k) => !publishedOrder.includes(k)),
+        ]
+      : baseOrder;
 
-  const isVisible = (key: StorefrontSectionKey) => cfg.sectionVisibility?.[key] !== false;
+  const visualElements = visualPublished?.elements || {};
+  const isElementHidden = (id: string) => Boolean(visualElements[id]?.hidden || visualElements[id]?.deleted);
+  const getElText = (id: string, fallback: string) => visualElements[id]?.text?.trim() || fallback;
+
+  const isVisible = (key: StorefrontSectionKey) =>
+    cfg.sectionVisibility?.[key] !== false && !isElementHidden(`section-${key}`);
 
   const headingStyle = {
     fontSize: `${Math.max(16, Math.min(34, cfg.headingSizePx || 22))}px`,
@@ -328,8 +369,15 @@ export function HomePage() {
           >
             <div className="flex items-center justify-between gap-2 mb-3.5">
               <div className="min-w-0 flex items-baseline gap-2">
-                <h1 className="font-extrabold text-[#1E3140] truncate leading-tight" style={headingStyle}>
-                  {isRtl ? cfg.featuredHeadingAr || 'المنتجات المميزة' : cfg.featuredHeadingEn || 'Featured Products'}
+                <h1
+                  data-visual-id="home-featured-heading"
+                  className="font-extrabold text-[#1E3140] truncate leading-tight"
+                  style={{...headingStyle, ...getVisualElementStyle(visualElements['home-featured-heading'])}}
+                >
+                  {getElText(
+                    'home-featured-heading',
+                    isRtl ? cfg.featuredHeadingAr || 'المنتجات المميزة' : cfg.featuredHeadingEn || 'Featured Products',
+                  )}
                 </h1>
                 <span className="text-xs sm:text-sm text-[#6C808F] font-semibold tabular-nums shrink-0">
                   ({allActiveProducts.length})
@@ -337,10 +385,17 @@ export function HomePage() {
               </div>
               <button
                 type="button"
+                data-visual-id="home-view-all-btn"
                 onClick={() => navigateCustomer('shop')}
+                style={getVisualElementStyle(visualElements['home-view-all-btn'])}
                 className="btn-press inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[var(--theme-primary)] hover:underline whitespace-nowrap shrink-0"
               >
-                <span>{isRtl ? cfg.viewAllProductsLabelAr || 'عرض جميع المنتجات' : cfg.viewAllProductsLabelEn || 'View All Products'}</span>
+                <span>
+                  {getElText(
+                    'home-view-all-btn',
+                    isRtl ? cfg.viewAllProductsLabelAr || 'عرض جميع المنتجات' : cfg.viewAllProductsLabelEn || 'View All Products',
+                  )}
+                </span>
                 <ArrowIcon className="w-4 h-4" />
               </button>
             </div>
@@ -726,7 +781,11 @@ export function HomePage() {
                             </p>
                           </div>
                           <span className="text-sm font-extrabold text-[var(--theme-primary)] tabular-nums shrink-0">
-                            {cur(pricing.finalPrice)}
+                            {isPricePubliclyVisible(product)
+                              ? cur(pricing.finalPrice)
+                              : isRtl
+                              ? PRICE_ON_INQUIRY_AR
+                              : PRICE_ON_INQUIRY_EN}
                           </span>
                         </button>
                       );
@@ -776,8 +835,71 @@ export function HomePage() {
         </div>
       </div>
 
-      {/* Configurable Homepage Sections */}
-      {sectionOrder.map((secKey) => renderSection(secKey))}
+      {/* Multi-audience customer filter strip (no duplicate products) */}
+      <div className="bg-white border-b border-[#E8F0F4]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2">
+          <AudienceFilterBar
+            selected={selectedAudience}
+            onSelect={setSelectedAudience}
+            matchCount={selectedAudience ? audienceMatches.length : undefined}
+            isRtl={isRtl}
+            compact
+          />
+        </div>
+      </div>
+
+      {/* When an audience filter is selected: matching products first, remaining catalog below */}
+      {selectedAudience ? (
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-5 space-y-8">
+          <section className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg sm:text-xl font-extrabold text-[#1E3140]">
+                {isRtl
+                  ? `منتجات ${activeAudienceLabel} (${audienceMatches.length})`
+                  : `${activeAudienceLabel} Products (${audienceMatches.length})`}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSelectedAudience(null)}
+                className="text-xs sm:text-sm font-bold text-[var(--theme-primary)] hover:underline"
+              >
+                {isRtl ? 'العودة لكل المنتجات' : 'Back to all products'}
+              </button>
+            </div>
+            {audienceMatches.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#E2EBF0] p-6 text-center text-sm text-[#536878]">
+                {isRtl
+                  ? `لا توجد منتجات مصنفة ضمن «${activeAudienceLabel}» حالياً. يمكنك تصفح باقي منتجات المتجر بالأسفل.`
+                  : `No products tagged for "${activeAudienceLabel}" yet. Browse the rest of the catalog below.`}
+              </div>
+            ) : (
+              <div className={`grid ${mobileGridColsClass === 'grid-cols-3' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'} md:grid-cols-4 ${desktopGridColsClass} gap-2.5 sm:gap-3.5`}>
+                {audienceMatches.map((p) => (
+                  <ProductCard key={p.id} product={p} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {audienceRemaining.length > 0 && (
+            <section className="space-y-3.5 pt-4 border-t border-[#E2EBF0]">
+              <h3 className="text-base sm:text-lg font-extrabold text-[#354B5C]">
+                {isRtl
+                  ? `باقي منتجات المتجر (${audienceRemaining.length})`
+                  : `Browse Rest of Catalog (${audienceRemaining.length})`}
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
+                {audienceRemaining.map((p) => (
+                  <ProductCard key={p.id} product={p} compact />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      ) : (
+        /* Configurable Homepage Sections */
+        sectionOrder.map((secKey) => renderSection(secKey))
+      )}
     </div>
   );
 }

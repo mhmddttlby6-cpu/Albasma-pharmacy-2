@@ -23,20 +23,30 @@ import {
   mapSheetProductToFrontend,
   mergeBrandMediaBackfill,
   mergeSheetSettings,
+  DEFAULT_PROMO_STRIP_SETTINGS,
   parseBrandsSetting,
   parseCategoryMetaSetting,
   parseGalleryItemsSetting,
   parseGiftPointsConfigSetting,
+  parseOfferMetaSetting,
+  parseProductMetaSetting,
   parsePromoCarouselItemsSetting,
+  parsePromoStripItemsSetting,
+  parsePromoStripSettingsSetting,
   parseStorefrontConfigSetting,
+  parseStorefrontVersionsSetting,
   parseTopNavItemsSetting,
+  parseVisualStorefrontSetting,
   resolveProductPrimaryImage,
   resolveSyncedSettingUpdate,
   serializeBrandsForRemote,
   serializeCategoryMetaForRemote,
   serializeGalleryItemsForRemote,
   serializeGiftPointsConfigForRemote,
+  serializeOfferMetaForRemote,
+  serializeProductMetaForRemote,
   serializePromoCarouselItemsForRemote,
+  serializePromoStripItemsForRemote,
   serializeStorefrontConfigForRemote,
   serializeTopNavItemsForRemote,
   setAdminCategoryActive,
@@ -65,6 +75,7 @@ import {
   CartItem,
   Category,
   CategoryMetaMap,
+  ChatAttachmentRef,
   CustomerNotification,
   CustomerProfile,
   CustomerRoute,
@@ -76,21 +87,30 @@ import {
   LoyaltyTransaction,
   MedicineRequest,
   Offer,
+  OfferMetaMap,
   Order,
   OrderStatus,
   PaymentMethod,
   PharmacySettings,
   Product,
+  ProductAudienceFilter,
   ProductInquiry,
+  ProductMetaMap,
   PromoBanner,
   PromoCarouselItem,
+  PromoStripItem,
+  PromoStripSettings,
   Promotion,
   ShoppingMode,
   StockMovement,
   StorefrontConfig,
   TopNavItemConfig,
+  VisualStorefrontPayload,
+  VisualStorefrontVersion,
 } from '../types/pharmacy';
 import {calculatePointsForAmount, computeLoyaltySnapshot, LoyaltySnapshot} from '../utils/loyaltyEngine';
+import {applyProductMetaToProduct} from '../utils/productMeta';
+import {createVersionSnapshot, emptyVisualStorefrontPayload} from '../utils/visualEditor';
 import {calculateSmartCart, CartCalculationResult} from '../utils/promotionsEngine';
 import {
   buildServerVerifiablePromotions,
@@ -121,6 +141,7 @@ interface CatalogFilterIntent {
   brandId?: string;
   search?: string;
   onlyOffers?: boolean;
+  audienceFilter?: ProductAudienceFilter;
   sort?: 'featured' | 'newest' | 'price-asc' | 'price-desc' | 'name' | 'popular';
 }
 
@@ -181,6 +202,18 @@ interface PharmacyContextValue {
   promoCarouselItems: PromoCarouselItem[];
   storefrontConfig: StorefrontConfig;
   categoryMeta: CategoryMetaMap;
+  productMeta: ProductMetaMap;
+  offerMeta: OfferMetaMap;
+  promoStripItems: PromoStripItem[];
+  promoStripSettings: PromoStripSettings;
+  visualPublished: VisualStorefrontPayload;
+  visualDraft: VisualStorefrontPayload;
+  visualVersions: VisualStorefrontVersion[];
+  pendingChatAttachment: ChatAttachmentRef | null;
+  pendingChatDraftText: string;
+  openChatWithProduct: (product: Product, customIntro?: string) => void;
+  openChatWithDraft: (introMessage?: string) => void;
+  clearPendingChatIntent: () => void;
   orders: Order[];
   movements: StockMovement[];
   requests: MedicineRequest[];
@@ -301,6 +334,12 @@ interface PharmacyContextValue {
   savePromoCarouselItems: (next: PromoCarouselItem[]) => Promise<boolean>;
   saveStorefrontConfig: (next: StorefrontConfig) => Promise<boolean>;
   saveCategoryMeta: (next: CategoryMetaMap) => Promise<boolean>;
+  saveProductMeta: (next: ProductMetaMap) => Promise<boolean>;
+  saveOfferMeta: (next: OfferMetaMap) => Promise<boolean>;
+  savePromoStrip: (items: PromoStripItem[], settings: PromoStripSettings) => Promise<boolean>;
+  saveVisualDraft: (draft: VisualStorefrontPayload) => Promise<boolean>;
+  publishVisualStorefront: (payload: VisualStorefrontPayload, label?: string) => Promise<boolean>;
+  restoreVisualVersion: (versionId: string) => Promise<boolean>;
   updateLoyaltyConfig: (next: LoyaltyConfig) => Promise<boolean>;
   adjustGiftPointsBalance: (delta: number, reasonAr: string) => void;
   saveOffer: (offer: Omit<Offer, 'id'> & {id?: string}) => Promise<boolean>;
@@ -455,6 +494,64 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   const [promoCarouselItems, setPromoCarouselItems] = useState<PromoCarouselItem[]>(initial.promoCarouselItems);
   const [storefrontConfig, setStorefrontConfig] = useState<StorefrontConfig>(initial.storefrontConfig);
   const [categoryMeta, setCategoryMeta] = useState<CategoryMetaMap>(initial.categoryMeta);
+  const [productMeta, setProductMeta] = useState<ProductMetaMap>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_product_meta_v1');
+      return raw ? (JSON.parse(raw) as ProductMetaMap) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [offerMeta, setOfferMeta] = useState<OfferMetaMap>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_offer_meta_v1');
+      return raw ? (JSON.parse(raw) as OfferMetaMap) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [promoStripItems, setPromoStripItems] = useState<PromoStripItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_promo_strip_items_v1');
+      return raw ? (JSON.parse(raw) as PromoStripItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [promoStripSettings, setPromoStripSettings] = useState<PromoStripSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_promo_strip_settings_v1');
+      return raw ? {...DEFAULT_PROMO_STRIP_SETTINGS, ...(JSON.parse(raw) as Partial<PromoStripSettings>)} : DEFAULT_PROMO_STRIP_SETTINGS;
+    } catch {
+      return DEFAULT_PROMO_STRIP_SETTINGS;
+    }
+  });
+  const [visualPublished, setVisualPublished] = useState<VisualStorefrontPayload>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_visual_published_v1');
+      return raw ? (JSON.parse(raw) as VisualStorefrontPayload) : emptyVisualStorefrontPayload();
+    } catch {
+      return emptyVisualStorefrontPayload();
+    }
+  });
+  const [visualDraft, setVisualDraft] = useState<VisualStorefrontPayload>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_visual_draft_v1');
+      return raw ? (JSON.parse(raw) as VisualStorefrontPayload) : emptyVisualStorefrontPayload();
+    } catch {
+      return emptyVisualStorefrontPayload();
+    }
+  });
+  const [visualVersions, setVisualVersions] = useState<VisualStorefrontVersion[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('albasma_visual_versions_v1');
+      return raw ? (JSON.parse(raw) as VisualStorefrontVersion[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pendingChatAttachment, setPendingChatAttachment] = useState<ChatAttachmentRef | null>(null);
+  const [pendingChatDraftText, setPendingChatDraftText] = useState<string>('');
   const [orders, setOrders] = useState<Order[]>(initial.orders);
   const [movements, setMovements] = useState<StockMovement[]>(initial.movements);
   const [requests, setRequests] = useState<MedicineRequest[]>(initial.requests);
@@ -533,6 +630,27 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
   useEffect(() => {
     pharmacyRepository.save('categoryMeta', categoryMeta);
   }, [categoryMeta]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_product_meta_v1', JSON.stringify(productMeta)); } catch { /* ignore */ }
+  }, [productMeta]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_offer_meta_v1', JSON.stringify(offerMeta)); } catch { /* ignore */ }
+  }, [offerMeta]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_promo_strip_items_v1', JSON.stringify(promoStripItems)); } catch { /* ignore */ }
+  }, [promoStripItems]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_promo_strip_settings_v1', JSON.stringify(promoStripSettings)); } catch { /* ignore */ }
+  }, [promoStripSettings]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_visual_published_v1', JSON.stringify(visualPublished)); } catch { /* ignore */ }
+  }, [visualPublished]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_visual_draft_v1', JSON.stringify(visualDraft)); } catch { /* ignore */ }
+  }, [visualDraft]);
+  useEffect(() => {
+    try { window.localStorage.setItem('albasma_visual_versions_v1', JSON.stringify(visualVersions)); } catch { /* ignore */ }
+  }, [visualVersions]);
   useEffect(() => {
     pharmacyRepository.save('orders', orders);
   }, [orders]);
@@ -852,11 +970,22 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteStorefront = parseStorefrontConfigSetting(remoteSettings);
       const remoteGiftPoints = parseGiftPointsConfigSetting(remoteSettings);
       const remoteCategoryMeta = parseCategoryMetaSetting(remoteSettings);
+      const remoteProductMeta = parseProductMetaSetting(remoteSettings);
+      const remoteOfferMeta = parseOfferMetaSetting(remoteSettings);
+      const remotePromoStripItems = parsePromoStripItemsSetting(remoteSettings);
+      const remotePromoStripSettings = parsePromoStripSettingsSetting(remoteSettings);
+      const remoteVisualPublished = parseVisualStorefrontSetting(remoteSettings, 'storefrontPublished');
       const remotePromoConfig = parsePromotionsConfigSetting(remoteSettings);
 
+      const effectiveProdMeta = remoteProductMeta ?? productMeta;
       setProducts((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
-        return remoteProducts.map((row) => mapSheetProductToFrontend(row, byId.get(String(row.id || ''))));
+        return remoteProducts.map((row) =>
+          applyProductMetaToProduct(
+            mapSheetProductToFrontend(row, byId.get(String(row.id || ''))),
+            effectiveProdMeta,
+          ),
+        );
       });
       setCategories((prev) => {
         const byId = new Map(prev.map((c) => [c.id, c]));
@@ -884,9 +1013,21 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
           };
         });
       });
+      const effectiveOfferMeta = remoteOfferMeta ?? offerMeta;
       setOffers((prev) => {
         const byId = new Map(prev.map((o) => [o.id, o]));
-        return remoteOffers.map((row) => mapSheetOfferToFrontend(row, byId.get(String(row.id || ''))));
+        return remoteOffers.map((row) => {
+          const base = mapSheetOfferToFrontend(row, byId.get(String(row.id || '')));
+          const om = effectiveOfferMeta[base.id];
+          return om
+            ? {
+                ...base,
+                giftPointsEnabled: om.giftPointsEnabled ?? base.giftPointsEnabled,
+                giftPointsValue: om.giftPointsValue ?? base.giftPointsValue,
+                image: om.image || base.image,
+              }
+            : base;
+        });
       });
       setSyncedPromotionsConfig(remotePromoConfig);
       if (remoteSettings.length > 0) {
@@ -913,6 +1054,15 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         }));
       }
       setCategoryMeta((prev) => resolveSyncedSettingUpdate(remoteCategoryMeta, prev));
+      setProductMeta((prev) => resolveSyncedSettingUpdate(remoteProductMeta, prev));
+      setOfferMeta((prev) => resolveSyncedSettingUpdate(remoteOfferMeta, prev));
+      setPromoStripItems((prev) => resolveSyncedSettingUpdate(remotePromoStripItems, prev));
+      if (remotePromoStripSettings !== null) {
+        setPromoStripSettings(remotePromoStripSettings);
+      }
+      if (remoteVisualPublished !== null) {
+        setVisualPublished(remoteVisualPublished);
+      }
       setMediaAssets(remoteMedia);
       applyMediaHydration(remoteMedia);
       setRemoteSync((prev) => ({
@@ -994,6 +1144,13 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteStorefront = parseStorefrontConfigSetting(remoteSettings);
       const remoteGiftPoints = parseGiftPointsConfigSetting(remoteSettings);
       const remoteCategoryMeta = parseCategoryMetaSetting(remoteSettings);
+      const remoteProductMeta = parseProductMetaSetting(remoteSettings);
+      const remoteOfferMeta = parseOfferMetaSetting(remoteSettings);
+      const remotePromoStripItems = parsePromoStripItemsSetting(remoteSettings);
+      const remotePromoStripSettings = parsePromoStripSettingsSetting(remoteSettings);
+      const remoteVisualPublished = parseVisualStorefrontSetting(remoteSettings, 'storefrontPublished');
+      const remoteVisualDraft = parseVisualStorefrontSetting(remoteSettings, 'storefrontDraft');
+      const remoteVisualVersions = parseStorefrontVersionsSetting(remoteSettings);
       setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
       setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
       setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
@@ -1015,6 +1172,32 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
         }));
       }
       setCategoryMeta((prev) => resolveSyncedSettingUpdate(remoteCategoryMeta, prev));
+      setProductMeta((prev) => resolveSyncedSettingUpdate(remoteProductMeta, prev));
+      setOfferMeta((prev) => resolveSyncedSettingUpdate(remoteOfferMeta, prev));
+      setPromoStripItems((prev) => resolveSyncedSettingUpdate(remotePromoStripItems, prev));
+      if (remotePromoStripSettings !== null) setPromoStripSettings(remotePromoStripSettings);
+      if (remoteVisualPublished !== null) setVisualPublished(remoteVisualPublished);
+      if (remoteVisualDraft !== null) setVisualDraft(remoteVisualDraft);
+      else if (remoteVisualPublished !== null) setVisualDraft(remoteVisualPublished);
+      if (remoteVisualVersions !== null) setVisualVersions(remoteVisualVersions);
+      if (remoteProductMeta) {
+        setProducts((prev) => prev.map((p) => applyProductMetaToProduct(p, remoteProductMeta)));
+      }
+      if (remoteOfferMeta) {
+        setOffers((prev) =>
+          prev.map((o) => {
+            const om = remoteOfferMeta[o.id];
+            return om
+              ? {
+                  ...o,
+                  giftPointsEnabled: om.giftPointsEnabled ?? o.giftPointsEnabled,
+                  giftPointsValue: om.giftPointsValue ?? o.giftPointsValue,
+                  image: om.image || o.image,
+                }
+              : o;
+          }),
+        );
+      }
       if (remoteCategoryMeta) {
         setCategories((prev) =>
           prev.map((cat) => {
@@ -1383,6 +1566,31 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     },
     [triggerBriefTransition],
   );
+
+  const openChatWithProduct = useCallback(
+    (product: Product, customIntro?: string) => {
+      setPendingChatAttachment({type: 'product', id: product.id});
+      setPendingChatDraftText(
+        customIntro !== undefined ? customIntro : `مرحباً، أود الاستفسار عن: ${product.nameAr}`,
+      );
+      navigateCustomer('chat');
+    },
+    [navigateCustomer],
+  );
+
+  const openChatWithDraft = useCallback(
+    (introMessage = '') => {
+      setPendingChatAttachment(null);
+      setPendingChatDraftText(introMessage);
+      navigateCustomer('chat');
+    },
+    [navigateCustomer],
+  );
+
+  const clearPendingChatIntent = useCallback(() => {
+    setPendingChatAttachment(null);
+    setPendingChatDraftText('');
+  }, []);
 
   const navigateAdmin = useCallback(
     (section: AdminSection = 'overview') => {
@@ -2466,6 +2674,131 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     [adminAuth.status, handleAdminApiError],
   );
 
+  const saveProductMeta = useCallback(
+    async (next: ProductMetaMap): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({productMeta: serializeProductMetaForRemote(next)});
+        } catch (err) {
+          handleAdminApiError(err, 'تعذرت مزامنة إعدادات المنتجات الإضافية.');
+          return false;
+        }
+      }
+      setProductMeta(next);
+      setProducts((prev) => prev.map((p) => applyProductMetaToProduct(p, next)));
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError],
+  );
+
+  const saveOfferMeta = useCallback(
+    async (next: OfferMetaMap): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({offerMeta: serializeOfferMetaForRemote(next)});
+        } catch (err) {
+          handleAdminApiError(err, 'تعذرت مزامنة نقاط الهدايا للعروض.');
+          return false;
+        }
+      }
+      setOfferMeta(next);
+      setOffers((prev) =>
+        prev.map((o) => {
+          const om = next[o.id];
+          return om
+            ? {
+                ...o,
+                giftPointsEnabled: om.giftPointsEnabled ?? o.giftPointsEnabled,
+                giftPointsValue: om.giftPointsValue ?? o.giftPointsValue,
+                image: om.image || o.image,
+              }
+            : o;
+        }),
+      );
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError],
+  );
+
+  const savePromoStrip = useCallback(
+    async (items: PromoStripItem[], stripSettings: PromoStripSettings): Promise<boolean> => {
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({
+            promoStripItems: serializePromoStripItemsForRemote(items),
+            promoStripSettings: JSON.stringify(stripSettings),
+          });
+          notify('تم حفظ الشريط الترويجي ومزامنته عبر جميع الأجهزة.', 'success');
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ الشريط الترويجي على الخادم.');
+          return false;
+        }
+      } else {
+        notify('تم حفظ الشريط الترويجي محلياً.', 'info');
+      }
+      setPromoStripItems(items);
+      setPromoStripSettings(stripSettings);
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const saveVisualDraft = useCallback(
+    async (draft: VisualStorefrontPayload): Promise<boolean> => {
+      const nextDraft: VisualStorefrontPayload = {...draft, updatedAt: new Date().toISOString()};
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({storefrontDraft: JSON.stringify(nextDraft)});
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر حفظ مسودة التصميم على الخادم.');
+          return false;
+        }
+      }
+      setVisualDraft(nextDraft);
+      notify('تم حفظ المسودة بأمان — لن يراها العملاء حتى النشر.', 'success');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify],
+  );
+
+  const publishVisualStorefront = useCallback(
+    async (payload: VisualStorefrontPayload, label?: string): Promise<boolean> => {
+      const nextPayload: VisualStorefrontPayload = {...payload, updatedAt: new Date().toISOString()};
+      const versionSnap = createVersionSnapshot(label || `نسخة منشورة`, nextPayload);
+      const nextVersions = [versionSnap, ...visualVersions].slice(0, 10);
+      if (adminAuth.status === 'authenticated') {
+        try {
+          await saveAdminSettings({
+            storefrontPublished: JSON.stringify(nextPayload),
+            storefrontDraft: JSON.stringify(nextPayload),
+            storefrontVersions: JSON.stringify(nextVersions),
+          });
+        } catch (err) {
+          handleAdminApiError(err, 'تعذّر نشر تعديلات واجهة المتجر.');
+          return false;
+        }
+      }
+      setVisualPublished(nextPayload);
+      setVisualDraft(nextPayload);
+      setVisualVersions(nextVersions);
+      notify('تم نشر تصميم واجهة المتجر للعملاء بنجاح.', 'success');
+      return true;
+    },
+    [adminAuth.status, handleAdminApiError, notify, visualVersions],
+  );
+
+  const restoreVisualVersion = useCallback(
+    async (versionId: string): Promise<boolean> => {
+      const target = visualVersions.find((v) => v.versionId === versionId);
+      if (!target) {
+        notify('لم يتم العثور على النسخة المطلوبة.', 'warning');
+        return false;
+      }
+      return saveVisualDraft(target.payload);
+    },
+    [notify, saveVisualDraft, visualVersions],
+  );
+
   const updateLoyaltyConfig = useCallback(
     async (next: LoyaltyConfig): Promise<boolean> => {
       if (adminAuth.status === 'authenticated') {
@@ -2702,6 +3035,18 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     promoCarouselItems,
     storefrontConfig,
     categoryMeta,
+    productMeta,
+    offerMeta,
+    promoStripItems,
+    promoStripSettings,
+    visualPublished,
+    visualDraft,
+    visualVersions,
+    pendingChatAttachment,
+    pendingChatDraftText,
+    openChatWithProduct,
+    openChatWithDraft,
+    clearPendingChatIntent,
     orders,
     movements,
     requests,
@@ -2778,6 +3123,12 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     savePromoCarouselItems,
     saveStorefrontConfig,
     saveCategoryMeta,
+    saveProductMeta,
+    saveOfferMeta,
+    savePromoStrip,
+    saveVisualDraft,
+    publishVisualStorefront,
+    restoreVisualVersion,
     updateLoyaltyConfig,
     adjustGiftPointsBalance,
     saveOffer,

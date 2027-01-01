@@ -2,7 +2,9 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bike,
   Check,
+  Gift,
   Heart,
   HelpCircle,
   MessageCircle,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {buildWhatsAppLink, formatCurrency, getStockState} from '../../utils/format';
+import {isPricePubliclyVisible, PRICE_ON_INQUIRY_AR, PRICE_ON_INQUIRY_EN} from '../../utils/productMeta';
 import {getEffectiveWhatsAppNumber} from '../../utils/whatsapp';
 import {getActivePromotions, resolveProductPrice} from '../../utils/promotionsEngine';
 import {ProductCard} from '../../components/ProductCard';
@@ -39,6 +42,7 @@ export function ProductDetailPage() {
     isFavorite,
     markProductViewed,
     submitInquiry,
+    openChatWithProduct,
     notify,
   } = usePharmacy();
 
@@ -97,6 +101,8 @@ export function ProductDetailPage() {
   const stockState = getStockState(product);
   const pricing = resolveProductPrice(product, promotions);
   const favored = isFavorite(product.id);
+  const priceVisible = isPricePubliclyVisible(product);
+  const showGiftPoints = Boolean(product.giftPointsEnabled && (product.giftPointsValue ?? 0) > 0);
 
   // Relevant product groupings (no unsupported interchangeability claims!)
   const otherActive = products.filter((p) => p.active && p.id !== product.id);
@@ -252,25 +258,55 @@ export function ProductDetailPage() {
 
               {/* Price & Discount */}
               <div className="mt-4 flex flex-wrap items-baseline gap-2.5 sm:gap-3">
-                <span className="text-2xl sm:text-3xl font-extrabold text-[#1E3140] tabular-nums">
-                  {cur(pricing.finalPrice)}
-                </span>
-                {pricing.discountAmount > 0 && (
+                {priceVisible ? (
                   <>
-                    <span className="text-sm sm:text-base text-[#788D9B] line-through tabular-nums">
-                      {cur(pricing.originalPrice)}
+                    <span className="text-2xl sm:text-3xl font-extrabold text-[#1E3140] tabular-nums">
+                      {cur(pricing.finalPrice)}
                     </span>
-                    <span className="text-xs font-bold text-[#267E66] bg-[#EAF6F2] px-2 py-0.5 rounded-md tabular-nums">
-                      -{pricing.discountPercent}%
-                    </span>
+                    {pricing.discountAmount > 0 && (
+                      <>
+                        <span className="text-sm sm:text-base text-[#788D9B] line-through tabular-nums">
+                          {cur(pricing.originalPrice)}
+                        </span>
+                        <span className="text-xs font-bold text-[#267E66] bg-[#EAF6F2] px-2 py-0.5 rounded-md tabular-nums">
+                          -{pricing.discountPercent}%
+                        </span>
+                      </>
+                    )}
                   </>
+                ) : (
+                  <span className="text-xl sm:text-2xl font-extrabold text-[#475569]">
+                    {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                  </span>
                 )}
               </div>
 
-              {pricing.appliedLabel && pricing.discountAmount > 0 && (
+              {priceVisible && pricing.appliedLabel && pricing.discountAmount > 0 && (
                 <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#267E66]">
                   <Tag className="w-3.5 h-3.5" />
                   <span>{isRtl ? `عرض مطبق: ${pricing.appliedLabel}` : pricing.appliedLabel}</span>
+                </div>
+              )}
+
+              {/* Delivery Eligibility & Gift Points indicators */}
+              {(product.deliveryEligible || showGiftPoints) && (
+                <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-bold">
+                  {product.deliveryEligible && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EAF6F2] text-[#1E6652]">
+                      <Bike className="w-4 h-4 shrink-0" />
+                      <span>{isRtl ? 'مؤهل لخدمة التوصيل (يُؤكّد التوفر عند الطلب)' : 'Eligible for delivery'}</span>
+                    </span>
+                  )}
+                  {showGiftPoints && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FDF4E6] text-[#9C6B1D]">
+                      <Gift className="w-4 h-4 shrink-0" />
+                      <span>
+                        {isRtl
+                          ? `نقاط الهدايا: ${product.giftPointsValue} نقطة (تُضاف بعد التسليم والموافقة)`
+                          : `Gift Points: ${product.giftPointsValue} pts (after delivery & approval)`}
+                      </span>
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -416,27 +452,35 @@ export function ProductDetailPage() {
                   </div>
                 )}
 
-                <div className={`grid grid-cols-1 ${whatsappUrl ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => openChatWithProduct(product)}
+                    className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EAF6F2] hover:bg-[#D9EFE7] text-[#1E6652] text-sm font-bold border border-[#C6E4D9]"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>{isRtl ? 'اسأل الصيدلي عن هذا المنتج' : 'Ask Pharmacist'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setInquiryOpen(true)}
                     className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EFF5F9] hover:bg-[#E2EEF4] text-[var(--theme-primary)] text-sm font-semibold"
                   >
                     <HelpCircle className="w-4 h-4" />
-                    <span>{isRtl ? 'اسأل عن هذا المنتج' : 'Ask about this product'}</span>
+                    <span>{isRtl ? 'نموذج استفسار سريع' : 'Quick Inquiry Form'}</span>
                   </button>
-                  {whatsappUrl && (
-                    <a
-                      href={whatsappUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn-press inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-[#EAF6F2] hover:bg-[#D9EFE7] text-[#1E6652] text-sm font-semibold"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>{isRtl ? 'تواصل عبر واتساب' : 'Ask via WhatsApp'}</span>
-                    </a>
-                  )}
                 </div>
+                {whatsappUrl && (
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn-press w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-white border border-[#C6E4D9] hover:bg-[#F3FAF7] text-[#1E6652] text-xs font-bold"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'تواصل عبر واتساب' : 'Ask via WhatsApp'}</span>
+                  </a>
+                )}
               </div>
 
               {/* Admin-supplied verified notes only */}
@@ -559,7 +603,7 @@ export function ProductDetailPage() {
           <div className="min-w-0 flex-1">
             <p className="text-xs text-[#6C808F] truncate">{isRtl ? product.nameAr : product.nameEn}</p>
             <p className="text-base font-extrabold text-[#1E3140] tabular-nums leading-tight">
-              {cur(pricing.finalPrice * (stockState === 'out' ? 1 : qty))}
+              {priceVisible ? cur(pricing.finalPrice * (stockState === 'out' ? 1 : qty)) : isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
             </p>
           </div>
           {stockState === 'out' ? (

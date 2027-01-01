@@ -1,15 +1,71 @@
-import React, {useState} from 'react';
-import {ChevronDown, ChevronUp, Package} from 'lucide-react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {ChevronDown, ChevronUp, MessageCircle, Package} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
-import {OrderStatus} from '../../types/pharmacy';
+import {fetchMyOrders, loadSavedChatAccount} from '../../services/chatApi';
+import {Order, OrderStatus} from '../../types/pharmacy';
 import {formatCurrency, formatDateTime, ORDER_STATUS_META} from '../../utils/format';
+import {PRICE_ON_INQUIRY_AR, PRICE_ON_INQUIRY_EN} from '../../utils/productMeta';
 
-const STATUS_FLOW: OrderStatus[] = ['pending', 'confirmed', 'preparing', 'ready', 'delivered'];
+const STATUS_FLOW: OrderStatus[] = [
+  'awaiting_confirmation',
+  'confirmed',
+  'preparing',
+  'ready',
+  'delivered',
+];
+
+function getFlowIndex(status: OrderStatus): number {
+  if (status === 'new' || status === 'pending' || status === 'awaiting_confirmation') return 0;
+  return STATUS_FLOW.indexOf(status);
+}
 
 export function MyOrdersPage() {
   const {locale, orders, settings, navigateCustomer, navigateAdmin} = usePharmacy();
-  const [expandedId, setExpandedId] = useState<string | null>(orders[0]?.id || null);
+  const [serverOrders, setServerOrders] = useState<Order[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const isRtl = locale === 'ar';
+
+  useEffect(() => {
+    const acc = loadSavedChatAccount();
+    if (!acc?.accessToken) return;
+    let cancelled = false;
+    setLoadingRemote(true);
+    fetchMyOrders(acc.accessToken)
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setServerOrders(list);
+        }
+      })
+      .catch(() => {
+        // Keep local orders visible if offline or endpoint unreachable
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRemote(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const mergedOrders = useMemo(() => {
+    const map = new Map<string, Order>();
+    for (const o of orders) {
+      map.set(o.id, o);
+    }
+    for (const o of serverOrders) {
+      map.set(o.id, o);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+  }, [orders, serverOrders]);
+
+  useEffect(() => {
+    if (!expandedId && mergedOrders.length > 0) {
+      setExpandedId(mergedOrders[0].id);
+    }
+  }, [mergedOrders, expandedId]);
 
   return (
     <div className="fade-enter max-w-5xl mx-auto px-4 sm:px-6 py-8">
@@ -33,7 +89,11 @@ export function MyOrdersPage() {
         </button>
       </div>
 
-      {orders.length === 0 ? (
+      {loadingRemote && mergedOrders.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-[#DCE7EE] p-12 text-center text-sm text-[#6C808F]">
+          {isRtl ? 'جاري تحميل طلباتك...' : 'Loading your orders...'}
+        </div>
+      ) : mergedOrders.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#DCE7EE] p-12 text-center">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-[#EDF5F9] text-[#1D6F8A] flex items-center justify-center mb-4">
             <Package className="w-7 h-7" strokeWidth={1.5} />
@@ -51,10 +111,10 @@ export function MyOrdersPage() {
         </div>
       ) : (
         <div className="space-y-4">
-          {orders.map((order) => {
-            const meta = ORDER_STATUS_META[order.status];
+          {mergedOrders.map((order) => {
+            const meta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
             const isExpanded = expandedId === order.id;
-            const flowIdx = STATUS_FLOW.indexOf(order.status);
+            const flowIdx = getFlowIndex(order.status);
 
             return (
               <div key={order.id} className="bg-white rounded-2xl border border-[#DCE7EE] overflow-hidden">
@@ -66,22 +126,40 @@ export function MyOrdersPage() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                       <span className="font-mono font-bold text-[#1D6F8A] tabular-nums">
-                        {order.orderNumber}
+                        {order.orderNumber || order.id}
                       </span>
                       <span className="text-[#C3D5E0]">·</span>
                       <span className={`text-xs font-semibold px-2 py-0.5 rounded-md ${meta.bgClass} ${meta.textClass}`}>
                         {isRtl ? meta.labelAr : meta.labelEn}
                       </span>
+                      {order.source === 'whatsapp' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#E6F4EF] text-[#1E7A46]">
+                          <MessageCircle className="w-3 h-3" />
+                          {isRtl ? 'واتساب' : 'WhatsApp'}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-[#6C808F]">
                       {formatDateTime(order.createdAt, locale)} · {order.items.length}{' '}
-                      {isRtl ? 'منتجات' : 'items'} · {order.customerName}
+                      {isRtl ? 'منتجات' : 'items'}
+                      {order.customerName ? ` · ${order.customerName}` : ''}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-4">
-                    <span className="text-base font-bold text-[#1E3140] tabular-nums">
-                      {formatCurrency(order.total, locale, settings.currencyAr, settings.currencyEn)}
+                    <span className="text-end">
+                      <span className="block text-base font-bold text-[#1E3140] tabular-nums">
+                        {order.hasHiddenPriceItems && order.total === 0
+                          ? isRtl
+                            ? PRICE_ON_INQUIRY_AR
+                            : PRICE_ON_INQUIRY_EN
+                          : formatCurrency(order.total, locale, settings.currencyAr, settings.currencyEn)}
+                      </span>
+                      {order.hasHiddenPriceItems && order.total > 0 && (
+                        <span className="block text-[11px] font-semibold text-[#6C808F]">
+                          + {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                        </span>
+                      )}
                     </span>
                     {isExpanded ? (
                       <ChevronUp className="w-5 h-5 text-[#6C808F]" />

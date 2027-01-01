@@ -16,12 +16,39 @@ export interface ThemePalette {
 }
 
 export type OrderStatus =
+  | 'new'
+  | 'awaiting_confirmation'
   | 'pending'
   | 'confirmed'
   | 'preparing'
   | 'ready'
   | 'delivered'
   | 'cancelled';
+
+export type ProductAudienceFilter =
+  | 'men'
+  | 'women'
+  | 'children'
+  | 'seniors'
+  | 'babies_diapers';
+
+export interface ProductMetaEntry {
+  audiences?: ProductAudienceFilter[];
+  priceVisible?: boolean;
+  deliveryEligible?: boolean;
+  giftPointsEnabled?: boolean;
+  giftPointsValue?: number;
+}
+
+export type ProductMetaMap = Record<string, ProductMetaEntry>;
+
+export interface OfferMetaEntry {
+  giftPointsEnabled?: boolean;
+  giftPointsValue?: number;
+  image?: string;
+}
+
+export type OfferMetaMap = Record<string, OfferMetaEntry>;
 
 export type DeliveryMethod = 'delivery' | 'pickup';
 export type PaymentMethod = 'cod' | 'pickup_payment';
@@ -101,6 +128,12 @@ export interface Product {
   soldCount: number;
   requestCount?: number;
   requiresPharmacistNote?: boolean;
+  /** Additive metadata (synced via Settings.productMeta without changing Products sheet headers). */
+  audiences?: ProductAudienceFilter[];
+  priceVisible?: boolean;
+  deliveryEligible?: boolean;
+  giftPointsEnabled?: boolean;
+  giftPointsValue?: number;
 }
 
 export interface StockMovement {
@@ -170,6 +203,9 @@ export interface Offer {
   productIds?: string[];
   targetAudience?: TargetAudience;
   image?: string;
+  /** Additive metadata (synced via Settings.offerMeta). */
+  giftPointsEnabled?: boolean;
+  giftPointsValue?: number;
 }
 
 export interface PromoBanner {
@@ -550,6 +586,13 @@ export interface Order {
   total: number;
   status: OrderStatus;
   isDemo: boolean;
+  /** Additive WhatsApp/account linkage metadata (synced via OrderMetaStore without altering Orders headers). */
+  customerId?: string;
+  source?: 'checkout' | 'whatsapp';
+  whatsappMessage?: string;
+  hasHiddenPriceItems?: boolean;
+  idempotencyKey?: string;
+  giftPointsRecords?: GiftPointRecord[];
 }
 
 export interface MedicineRequest {
@@ -659,6 +702,10 @@ export interface ChatAttachment {
   imageUrl: string;
   linkPath: string;
   discountLabel: string;
+  priceVisible?: boolean;
+  deliveryEligible?: boolean;
+  giftPointsEnabled?: boolean;
+  giftPointsValue?: number;
 }
 
 export interface ChatWhatsAppAction {
@@ -754,5 +801,144 @@ export interface AdminChatInbox {
   totalUnreadAdmin: number;
   statusCounts: Record<ChatConversationStatus, number>;
 }
+
+/* ---------------- Promotional Strip Under Logo ---------------- */
+
+export type PromoStripItemKind =
+  | 'image'
+  | 'image_text'
+  | 'product'
+  | 'offer'
+  | 'discount'
+  | 'bundle'
+  | 'event';
+
+export type PromoStripDestinationType =
+  | 'category'
+  | 'subcategory'
+  | 'product'
+  | 'offer'
+  | 'bundle'
+  | 'search'
+  | 'chat'
+  | 'route';
+
+export interface PromoStripItem {
+  id: string;
+  kind: PromoStripItemKind;
+  titleAr: string;
+  subtitleAr?: string;
+  badgeAr?: string;
+  imageUrl?: string;
+  bgColor: string;
+  textColor: string;
+  accentColor: string;
+  destinationType: PromoStripDestinationType;
+  destinationValue: string;
+  /** Optional prefilled intro message when destinationType === 'chat'. */
+  chatPrefillMessage?: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface PromoStripSettings {
+  enabled: boolean;
+  autoplay: boolean;
+  intervalMs: number;
+  heightPx: number;
+  cardWidthPx: number;
+  borderRadiusPx: number;
+  showArrows: boolean;
+}
+
+/* ---------------- Visual Storefront Editor ---------------- */
+
+export type VisualElementKind =
+  | 'text'
+  | 'icon'
+  | 'image'
+  | 'button'
+  | 'banner'
+  | 'section';
+
+export interface VisualElementOverride {
+  text?: string;
+  hidden?: boolean;
+  deleted?: boolean;
+  fontSizePx?: number;
+  fontWeight?: number;
+  textColor?: string;
+  iconColor?: string;
+  bgColor?: string;
+  borderColor?: string;
+  borderRadiusPx?: number;
+  iconSizePx?: number;
+  iconShape?: 'none' | 'circle' | 'rounded' | 'square';
+  imageUrl?: string;
+  widthPx?: number;
+  heightPx?: number;
+  offsetX?: number;
+  offsetY?: number;
+}
+
+export interface VisualDuplicatedElement {
+  id: string;
+  sourceElementId: string;
+  sectionKey: string;
+  kind: VisualElementKind;
+  label: string;
+  style: VisualElementOverride;
+  order: number;
+}
+
+export interface VisualStorefrontPayload {
+  schemaVersion: 1;
+  elements: Record<string, VisualElementOverride>;
+  sectionOrder: string[];
+  duplicates: VisualDuplicatedElement[];
+  updatedAt: string;
+}
+
+export interface VisualStorefrontVersion {
+  versionId: string;
+  label: string;
+  savedAt: string;
+  payload: VisualStorefrontPayload;
+}
+
+/* ---------------- Gift Points Auditable Ledger ---------------- */
+
+export type GiftPointApprovalStatus = 'approved' | 'refused';
+
+export interface GiftPointRecord {
+  entryId: string;
+  customerId: string;
+  orderId: string;
+  sourceType: 'product' | 'offer';
+  sourceId: string;
+  sourceName: string;
+  points: number;
+  approvalStatus: GiftPointApprovalStatus;
+  notes: string;
+  decidedBy: string;
+  decidedAt: string;
+  createdAt: string;
+}
+
+export interface CustomerGiftPointsSummary {
+  customerId: string;
+  balance: number;
+  totalAwarded: number;
+  totalRefused: number;
+  records: GiftPointRecord[];
+}
+
+export interface AdminCustomerFullProfile {
+  customer: ChatCustomerAccount;
+  conversations: ChatConversation[];
+  orders: Order[];
+  giftPoints: CustomerGiftPointsSummary;
+}
+
 
 

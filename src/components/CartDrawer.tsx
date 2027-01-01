@@ -12,6 +12,9 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../context/PharmacyContext';
 import {formatCurrency} from '../utils/format';
+import {isPricePubliclyVisible, PRICE_ON_INQUIRY_AR, PRICE_ON_INQUIRY_EN} from '../utils/productMeta';
+import {createWhatsAppOrderRecord, loadSavedChatAccount} from '../services/chatApi';
+import {createOrderIdempotencyKey} from '../utils/checkoutPricing';
 import {
   buildOfficialWhatsAppUrl,
   buildWhatsAppOrderMessage,
@@ -59,13 +62,25 @@ export function CartDrawer() {
           quantity: l.quantity,
           unitPrice,
           lineTotal,
+          priceVisible: isPricePubliclyVisible(l.product),
         };
       }),
     [smartCart.lines, isRtl],
   );
 
+  const hasHiddenPriceItems = useMemo(
+    () => waItems.some((item) => item.priceVisible === false),
+    [waItems],
+  );
+
   const productsTotal = useMemo(
-    () => roundMoney(waItems.reduce((sum, item) => sum + item.lineTotal, 0)),
+    () =>
+      roundMoney(
+        waItems.reduce(
+          (sum, item) => (item.priceVisible === false ? sum : sum + item.lineTotal),
+          0,
+        ),
+      ),
     [waItems],
   );
 
@@ -262,12 +277,20 @@ export function CartDrawer() {
                         </div>
 
                         <div className="text-end leading-tight">
-                          <span className="block text-sm font-bold text-[#1E3140] tabular-nums">
-                            {cur(line.lineFinalTotal)}
-                          </span>
-                          {line.lineSavings > 0 && (
-                            <span className="block text-[11px] text-[#6C808F] line-through tabular-nums">
-                              {cur(line.lineOriginalTotal)}
+                          {isPricePubliclyVisible(line.product) ? (
+                            <>
+                              <span className="block text-sm font-bold text-[#1E3140] tabular-nums">
+                                {cur(line.lineFinalTotal)}
+                              </span>
+                              {line.lineSavings > 0 && (
+                                <span className="block text-[11px] text-[#6C808F] line-through tabular-nums">
+                                  {cur(line.lineOriginalTotal)}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="block text-xs font-bold text-[#8C5B12]">
+                              {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
                             </span>
                           )}
                         </div>
@@ -312,13 +335,22 @@ export function CartDrawer() {
         {/* Footer — WhatsApp-only ordering (no personal info or delivery fee) */}
         {smartCart.lines.length > 0 && (
           <div className="p-5 border-t border-[#DCE7EE] bg-[#F7FAFC] space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-[#1E3140]">
-                {isRtl ? 'إجمالي المنتجات' : 'Products Total'}
+                {hasHiddenPriceItems
+                  ? isRtl ? 'إجمالي المسعّر' : 'Priced Subtotal'
+                  : isRtl ? 'إجمالي المنتجات' : 'Products Total'}
               </span>
-              <span className="text-lg font-extrabold text-[#1D6F8A] tabular-nums">
-                {cur(productsTotal)}
-              </span>
+              <div className="text-end">
+                <span className="text-lg font-extrabold text-[#1D6F8A] tabular-nums">
+                  {cur(productsTotal)}
+                </span>
+                {hasHiddenPriceItems && (
+                  <p className="text-[10px] font-bold text-[#8C5B12]">
+                    + {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                  </p>
+                )}
+              </div>
             </div>
 
             {!effectiveWaNumber && (
@@ -339,14 +371,25 @@ export function CartDrawer() {
                   href={waOrderUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() =>
+                  onClick={() => {
+                    const savedAcc = loadSavedChatAccount();
+                    void createWhatsAppOrderRecord(
+                      {
+                        idempotencyKey: createOrderIdempotencyKey(),
+                        whatsappMessage: waMessage,
+                        items: waItems.map((it) => ({productId: it.productId, quantity: it.quantity})),
+                      },
+                      savedAcc?.accessToken,
+                    ).catch(() => {
+                      // Non-blocking: customer can still complete via WhatsApp even if offline
+                    });
                     notify(
                       isRtl
-                        ? 'تم فتح مسودة الطلب في واتساب — لا يُعتبر الطلب مؤكداً إلا بعد إرسال الرسالة وتأكيد الصيدلي.'
-                        : 'WhatsApp draft opened — order is not confirmed until sent and confirmed by the pharmacist.',
+                        ? 'تم فتح مسودة الطلب في واتساب وحفظ طلب مبدئي بانتظار التأكيد — لا يُعتبر مؤكداً إلا بعد رد الصيدلي.'
+                        : 'WhatsApp draft opened — order awaits pharmacist confirmation.',
                       'info',
-                    )
-                  }
+                    );
+                  }}
                   className="btn-press flex-1 min-h-[46px] px-4 rounded-xl bg-[#1E7A46] hover:bg-[#176238] text-white text-sm font-bold transition-colors inline-flex items-center justify-center gap-2"
                 >
                   <MessageCircle className="w-4 h-4 shrink-0" />

@@ -1,7 +1,9 @@
-import React, {useState} from 'react';
-import {Award, Heart, LogOut, Package, ShieldAlert, User} from 'lucide-react';
+import React, {useEffect, useState} from 'react';
+import {Award, CheckCircle2, Heart, LogOut, Package, ShieldAlert, User, XCircle} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
-import {formatCurrency} from '../../utils/format';
+import {fetchMyGiftPoints, loadSavedChatAccount} from '../../services/chatApi';
+import {CustomerGiftPointsSummary} from '../../types/pharmacy';
+import {formatCurrency, formatDateTime} from '../../utils/format';
 import {TIER_META} from '../../utils/loyaltyEngine';
 import {ProductCard} from '../../components/ProductCard';
 
@@ -33,6 +35,28 @@ export function AccountPage() {
   const [city, setCity] = useState(customerProfile.city || 'طرابلس');
   const [address, setAddress] = useState(customerProfile.address || '');
   const [birthday, setBirthday] = useState(customerProfile.birthday || '');
+  const [serverGiftPoints, setServerGiftPoints] = useState<CustomerGiftPointsSummary | null>(null);
+  const [giftPointsLoading, setGiftPointsLoading] = useState(false);
+
+  useEffect(() => {
+    const acc = loadSavedChatAccount();
+    if (!acc?.accessToken) return;
+    let cancelled = false;
+    setGiftPointsLoading(true);
+    fetchMyGiftPoints(acc.accessToken)
+      .then((summary) => {
+        if (!cancelled && summary) setServerGiftPoints(summary);
+      })
+      .catch(() => {
+        // Silently ignore if backend not updated or offline
+      })
+      .finally(() => {
+        if (!cancelled) setGiftPointsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const recentProducts = recentlyViewed
     .map((id) => products.find((p) => p.id === id))
@@ -382,7 +406,112 @@ export function AccountPage() {
               </div>
             )}
 
-          {/* Gift Points History */}
+          {/* Server-verified Gift Points Ledger */}
+          <div className="bg-white rounded-2xl border border-[#CBE5DB] p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#1E3140]">
+                  {isRtl ? 'رصيد وسجل نقاط الهدايا المعتمد' : 'Verified Gift Points Balance & Ledger'}
+                </h3>
+                <p className="text-xs text-[#6C808F] mt-0.5">
+                  {isRtl
+                    ? 'تُعتمد نقاط الهدايا فقط بعد تسليم الطلب وموافقة العميل.'
+                    : 'Gift Points are awarded only after order delivery and customer approval.'}
+                </p>
+              </div>
+              {serverGiftPoints && (
+                <div className="text-end">
+                  <span className="block text-[11px] text-[#6C808F]">
+                    {isRtl ? 'الرصيد المعتمد' : 'Verified Balance'}
+                  </span>
+                  <span className="text-2xl font-extrabold text-[#267E66] tabular-nums">
+                    {serverGiftPoints.balance}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {giftPointsLoading ? (
+              <p className="text-xs text-[#6C808F] py-2">
+                {isRtl ? 'جاري تحميل سجل نقاط الهدايا...' : 'Loading Gift Points ledger...'}
+              </p>
+            ) : !serverGiftPoints ? (
+              <p className="text-xs text-[#6C808F] bg-[#F7FAFC] rounded-xl p-3 border border-[#DCE7EE]">
+                {isRtl
+                  ? 'افتح محادثة الصيدلي مرة واحدة لتفعيل حسابك الدائم وربط طلباتك وسجل نقاط الهدايا.'
+                  : 'Open the pharmacist chat once to activate your persistent account and link orders & Gift Points.'}
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2.5 text-center text-xs">
+                  <div className="rounded-xl bg-[#E6F4EF]/70 border border-[#CBE5DB] p-2.5">
+                    <span className="block text-[#536878]">{isRtl ? 'الرصيد' : 'Balance'}</span>
+                    <span className="text-base font-extrabold text-[#1E6652] tabular-nums">
+                      {serverGiftPoints.balance}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-[#EDF5F9] border border-[#DCE7EE] p-2.5">
+                    <span className="block text-[#536878]">{isRtl ? 'معتمدة' : 'Approved'}</span>
+                    <span className="text-base font-extrabold text-[#1D6F8A] tabular-nums">
+                      {serverGiftPoints.totalAwarded}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-[#FBEFF1]/70 border border-[#F0CED3] p-2.5">
+                    <span className="block text-[#536878]">{isRtl ? 'مرفوضة' : 'Refused'}</span>
+                    <span className="text-base font-extrabold text-[#9E424F] tabular-nums">
+                      {serverGiftPoints.totalRefused}
+                    </span>
+                  </div>
+                </div>
+
+                {serverGiftPoints.records.length === 0 ? (
+                  <p className="text-xs text-[#6C808F] py-2">
+                    {isRtl ? 'لا توجد حركات نقاط هدايا معتمدة بعد.' : 'No verified Gift Points records yet.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#EDF3F7] text-sm">
+                    {serverGiftPoints.records.map((rec) => {
+                      const approved = rec.approvalStatus === 'approved';
+                      return (
+                        <div key={rec.entryId} className="py-2.5 flex items-start justify-between gap-3">
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="font-semibold text-[#1E3140] flex items-center gap-1.5">
+                              {approved ? (
+                                <CheckCircle2 className="w-4 h-4 text-[#267E66] shrink-0" />
+                              ) : (
+                                <XCircle className="w-4 h-4 text-[#9E424F] shrink-0" />
+                              )}
+                              <span className="truncate">{rec.sourceName}</span>
+                            </p>
+                            <p className="text-xs text-[#6C808F] tabular-nums">
+                              {rec.orderId} · {formatDateTime(rec.decidedAt || rec.createdAt, locale)} ·{' '}
+                              {approved
+                                ? isRtl
+                                  ? 'موافقة العميل'
+                                  : 'Approved'
+                                : isRtl
+                                ? 'مرفوضة'
+                                : 'Refused'}
+                            </p>
+                            {rec.notes && <p className="text-xs text-[#536878]">{rec.notes}</p>}
+                          </div>
+                          <span
+                            className={`font-extrabold tabular-nums shrink-0 ${
+                              approved ? 'text-[#267E66]' : 'text-[#9E424F] line-through'
+                            }`}
+                          >
+                            +{rec.points}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Gift Points History (Local) */}
           <div className="bg-white rounded-2xl border border-[#DCE7EE] p-5">
             <h3 className="text-base font-bold text-[#1E3140] mb-3">
               {isRtl ? 'سجل حركات نقاط الهدايا (محلي)' : 'Local Gift Points History'}

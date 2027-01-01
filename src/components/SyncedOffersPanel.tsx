@@ -19,17 +19,21 @@ interface OfferFormState {
   targetAudience: TargetAudience;
   image: string;
   active: boolean;
+  giftPointsEnabled: boolean;
+  giftPointsValue: string;
 }
 
 export function SyncedOffersPanel() {
   const {
     locale,
     offers,
+    offerMeta,
     categories,
     remoteSync,
     adminAuth,
     uploadMediaAsset,
     saveOffer,
+    saveOfferMeta,
     toggleOfferActive,
     deleteOffer,
     notify,
@@ -58,6 +62,8 @@ export function SyncedOffersPanel() {
       targetAudience: 'shared',
       image: '',
       active: true,
+      giftPointsEnabled: false,
+      giftPointsValue: '0',
     });
   };
 
@@ -76,6 +82,8 @@ export function SyncedOffersPanel() {
       targetAudience: offer.targetAudience || 'shared',
       image: offer.image || '',
       active: offer.active,
+      giftPointsEnabled: Boolean(offerMeta[offer.id]?.giftPointsEnabled ?? offer.giftPointsEnabled),
+      giftPointsValue: String(offerMeta[offer.id]?.giftPointsValue ?? offer.giftPointsValue ?? 0),
     });
   };
 
@@ -158,6 +166,15 @@ export function SyncedOffersPanel() {
       image: editing.image.trim() || undefined,
       active: editing.active,
     });
+    if (ok && editing.id) {
+      await saveOfferMeta({
+        ...offerMeta,
+        [editing.id]: {
+          giftPointsEnabled: editing.giftPointsEnabled,
+          giftPointsValue: Math.max(0, Math.floor(Number(editing.giftPointsValue) || 0)),
+        },
+      });
+    }
     setSaving(false);
     if (ok) setEditing(null);
   };
@@ -241,6 +258,12 @@ export function SyncedOffersPanel() {
                 <span className={offer.active ? 'text-[#267E66] font-semibold' : 'text-[#879AA8] font-semibold'}>
                   {offer.active ? (isRtl ? 'نشط' : 'Active') : isRtl ? 'مؤرشف' : 'Archived'}
                 </span>
+                {(offerMeta[offer.id]?.giftPointsEnabled || offer.giftPointsEnabled) &&
+                  (offerMeta[offer.id]?.giftPointsValue ?? offer.giftPointsValue ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-[#FDF4E6] text-[#8C5B12] font-bold">
+                      نقاط الهدايا: +{offerMeta[offer.id]?.giftPointsValue ?? offer.giftPointsValue}
+                    </span>
+                  )}
               </div>
 
               <div className="pt-2 border-t border-[#EDF3F7] flex items-center justify-end gap-1">
@@ -478,6 +501,30 @@ export function SyncedOffersPanel() {
                     className="flex-1 px-3 py-2 rounded-lg border border-[#DCE7EE] bg-white text-xs focus:border-[#1D6F8A] focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div className="bg-[#FDF9F0] border border-[#EEDAB6] rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <label className="flex items-center justify-between gap-2 text-xs font-bold text-[#7D4B10] cursor-pointer">
+                  <span>تفعيل نقاط الهدايا لهذا العرض</span>
+                  <input
+                    type="checkbox"
+                    checked={editing.giftPointsEnabled}
+                    onChange={(e) => setEditing({ ...editing, giftPointsEnabled: e.target.checked })}
+                    className="w-4 h-4 accent-[#267E66]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-[#7D4B10]">عدد نقاط الهدايا</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    disabled={!editing.giftPointsEnabled}
+                    value={editing.giftPointsValue}
+                    onChange={(e) => setEditing({ ...editing, giftPointsValue: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded-lg border border-[#EEDAB6] bg-white text-xs tabular-nums disabled:opacity-50"
+                  />
+                </label>
               </div>
 
               <label className="inline-flex items-center gap-2 cursor-pointer text-sm text-[#354B5C]">

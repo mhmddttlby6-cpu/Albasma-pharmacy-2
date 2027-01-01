@@ -14,8 +14,9 @@ import {
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {IMAGE_PRESETS} from '../../data/seedData';
-import {Product, TargetAudience} from '../../types/pharmacy';
+import {Product, ProductAudienceFilter, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
+import {getProductMeta, PRODUCT_AUDIENCE_FILTERS} from '../../utils/productMeta';
 import {LOCAL_ONLY_PRODUCT_FIELDS} from '../../services/adminApi';
 import {formatCurrency, getStockState} from '../../utils/format';
 import {ConfirmModal, ProductImage} from '../../components/Shared';
@@ -54,6 +55,11 @@ interface ProductFormState {
   featured: boolean;
   bestSeller: boolean;
   recentlyAdded: boolean;
+  audiences: ProductAudienceFilter[];
+  priceVisible: boolean;
+  deliveryEligible: boolean;
+  giftPointsEnabled: boolean;
+  giftPointsValue: string;
 }
 
 export function AdminProducts() {
@@ -63,9 +69,11 @@ export function AdminProducts() {
     categories,
     brands,
     settings,
+    productMeta,
     adminAuth,
     uploadMediaAsset,
     saveProduct,
+    saveProductMeta,
     deleteProduct,
     toggleProductActive,
     notify,
@@ -130,6 +138,11 @@ export function AdminProducts() {
       featured: false,
       bestSeller: false,
       recentlyAdded: true,
+      audiences: [],
+      priceVisible: true,
+      deliveryEligible: false,
+      giftPointsEnabled: false,
+      giftPointsValue: '0',
     });
   };
 
@@ -172,6 +185,16 @@ export function AdminProducts() {
       featured: p.featured,
       bestSeller: p.bestSeller,
       recentlyAdded: p.recentlyAdded,
+      ...(() => {
+        const meta = getProductMeta(p, productMeta);
+        return {
+          audiences: [...(meta.audiences || [])],
+          priceVisible: meta.priceVisible !== false,
+          deliveryEligible: Boolean(meta.deliveryEligible),
+          giftPointsEnabled: Boolean(meta.giftPointsEnabled),
+          giftPointsValue: String(meta.giftPointsValue ?? 0),
+        };
+      })(),
     });
   };
 
@@ -325,8 +348,8 @@ export function AdminProducts() {
       setFormError('يرجى إدخال اسم المنتج بالعربية.');
       return;
     }
-    if (!Number.isFinite(price) || price <= 0) {
-      setFormError('يرجى إدخال سعر صحيح أكبر من صفر.');
+    if (!Number.isFinite(price) || price < 0) {
+      setFormError('يرجى إدخال سعر صحيح (صفر أو أكثر).');
       return;
     }
     if (offerPrice !== null && (!Number.isFinite(offerPrice) || offerPrice <= 0 || offerPrice >= price)) {
@@ -394,6 +417,19 @@ export function AdminProducts() {
       bestSeller: editing.bestSeller,
       recentlyAdded: editing.recentlyAdded,
     });
+    if (ok && editing.id) {
+      const gpValue = Math.max(0, Math.floor(Number(editing.giftPointsValue) || 0));
+      await saveProductMeta({
+        ...productMeta,
+        [editing.id]: {
+          audiences: editing.audiences,
+          priceVisible: editing.priceVisible,
+          deliveryEligible: editing.deliveryEligible,
+          giftPointsEnabled: editing.giftPointsEnabled,
+          giftPointsValue: gpValue,
+        },
+      });
+    }
     setSaving(false);
     if (ok) {
       setEditing(null);
@@ -1152,6 +1188,92 @@ export function AdminProducts() {
                   />
                   <span>أضيف حديثاً</span>
                 </label>
+              </div>
+
+              {/* Extended Product Metadata: Multi-Audience, Price Visibility, Delivery, Gift Points */}
+              <div className="bg-[#F2F8FB] border border-[#CFE1EC] rounded-xl p-4 space-y-4">
+                <div className="space-y-2">
+                  <p className="text-xs font-extrabold text-[#1E3140]">
+                    الفئات المناسبة للمنتج (يمكن اختيار أكثر من فئة بدون تكرار المنتج)
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {PRODUCT_AUDIENCE_FILTERS.map((f) => {
+                      const checked = editing.audiences.includes(f.id);
+                      return (
+                        <label
+                          key={f.id}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                            checked
+                              ? 'bg-[#1D6F8A] text-white border-[#1D6F8A]'
+                              : 'bg-white text-[#354B5C] border-[#DCE7EE]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="hidden"
+                            checked={checked}
+                            onChange={() =>
+                              setEditing({
+                                ...editing,
+                                audiences: checked
+                                  ? editing.audiences.filter((id) => id !== f.id)
+                                  : [...editing.audiences, f.id],
+                              })
+                            }
+                          />
+                          <span>{f.labelAr}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#DCE7EE]">
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-[#DCE7EE] text-xs font-bold text-[#1E3140] cursor-pointer">
+                    <span>إظهار السعر للعملاء (السعر 0 مسموح)</span>
+                    <input
+                      type="checkbox"
+                      checked={editing.priceVisible}
+                      onChange={(e) => setEditing({...editing, priceVisible: e.target.checked})}
+                      className="w-4 h-4 accent-[#267E66]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-[#DCE7EE] text-xs font-bold text-[#1E3140] cursor-pointer">
+                    <span>متاح للتوصيل (أيقونة الدراجة)</span>
+                    <input
+                      type="checkbox"
+                      checked={editing.deliveryEligible}
+                      onChange={(e) => setEditing({...editing, deliveryEligible: e.target.checked})}
+                      className="w-4 h-4 accent-[#267E66]"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#DCE7EE] items-center">
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-[#DCE7EE] text-xs font-bold text-[#1E3140] cursor-pointer">
+                    <span>تفعيل نقاط الهدايا لهذا المنتج</span>
+                    <input
+                      type="checkbox"
+                      checked={editing.giftPointsEnabled}
+                      onChange={(e) => setEditing({...editing, giftPointsEnabled: e.target.checked})}
+                      className="w-4 h-4 accent-[#267E66]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-[#354B5C]">
+                      عدد نقاط الهدايا (تُمنح بعد التسليم وموافقة العميل فقط)
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      disabled={!editing.giftPointsEnabled}
+                      value={editing.giftPointsValue}
+                      onChange={(e) => setEditing({...editing, giftPointsValue: e.target.value})}
+                      className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-white text-xs tabular-nums disabled:opacity-50"
+                    />
+                  </label>
+                </div>
               </div>
             </div>
 

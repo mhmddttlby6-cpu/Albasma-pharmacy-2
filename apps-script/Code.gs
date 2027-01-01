@@ -39,6 +39,8 @@ var SHEET_NAMES = {
   CONVERSATIONS_STORE: 'ConversationsStore',
   MESSAGES_STORE: 'MessagesStore',
   CUSTOMERS_STORE: 'CustomersStore',
+  ORDER_META_STORE: 'OrderMetaStore',
+  GIFT_POINTS_STORE: 'GiftPointsStore',
 };
 
 /**
@@ -78,6 +80,41 @@ var CUSTOMERS_STORE_HEADERS = [
   'createdAt',
   'updatedAt',
   'lastSeenAt',
+];
+
+/**
+ * Additive metadata sheet for WhatsApp & account-linked orders.
+ * Existing Orders (8 cols) and OrderItems (7 cols) headers remain untouched.
+ */
+var ORDER_META_STORE_HEADERS = [
+  'orderId',
+  'customerId',
+  'idempotencyKey',
+  'source',
+  'whatsappMessage',
+  'workflowStatus',
+  'hasHiddenPriceItems',
+  'updatedAt',
+  'createdAt',
+];
+
+/**
+ * Additive auditable ledger for Gift Points ("نقاط الهدايا").
+ * Points are ONLY recorded after delivery confirmation and explicit customer decision.
+ */
+var GIFT_POINTS_STORE_HEADERS = [
+  'entryId',
+  'customerId',
+  'orderId',
+  'sourceType',
+  'sourceId',
+  'sourceName',
+  'points',
+  'approvalStatus',
+  'notes',
+  'decidedBy',
+  'decidedAt',
+  'createdAt',
 ];
 
 /**
@@ -151,8 +188,13 @@ var PUBLIC_SETTING_KEYS = {
   promotionsConfig: true,
   promoCarouselItems: true,
   storefrontConfig: true,
+  storefrontPublished: true,
   giftPointsConfig: true,
   categoryMeta: true,
+  productMeta: true,
+  offerMeta: true,
+  promoStripItems: true,
+  promoStripSettings: true,
 };
 
 /**
@@ -555,10 +597,46 @@ function doPost(e) {
           return jsonResponse({ ok: true, section: 'orders', op: 'create', data: createdOrder });
         }, ORDER_LOCK_TIMEOUT_MS);
       }
+      if (op === 'createWhatsAppOrder') {
+        return withWriteLock_(function () {
+          var waOrder = createWhatsAppOrder_(ss, payload);
+          return jsonResponse({ ok: true, section: 'orders', op: 'createWhatsAppOrder', data: waOrder });
+        }, ORDER_LOCK_TIMEOUT_MS);
+      }
+      if (op === 'listCustomerOrders') {
+        var custOrders = listCustomerOrders_(ss, payload);
+        return jsonResponse({ ok: true, section: 'orders', op: 'listCustomerOrders', data: custOrders });
+      }
+      if (op === 'listAdminOrdersEnriched') {
+        var enrichedOrders = listAdminOrdersEnriched_(ss, payload);
+        return jsonResponse({ ok: true, section: 'orders', op: 'listAdminOrdersEnriched', data: enrichedOrders });
+      }
       if (op === 'updateStatus') {
-        return errorResponse('NOT_IMPLEMENTED', 'Order status updates are deferred to Phase 2.');
+        return withWriteLock_(function () {
+          var updatedOrd = updateOrderWorkflowStatus_(ss, payload);
+          return jsonResponse({ ok: true, section: 'orders', op: 'updateStatus', data: updatedOrd });
+        }, ORDER_LOCK_TIMEOUT_MS);
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for orders.');
+    }
+
+    // --- Gift Points auditable ledger ("نقاط الهدايا") ---
+    if (section === 'giftpoints') {
+      if (op === 'listCustomer') {
+        var custGp = listCustomerGiftPoints_(ss, payload);
+        return jsonResponse({ ok: true, section: 'giftpoints', op: 'listCustomer', data: custGp });
+      }
+      if (op === 'adminList') {
+        var allGp = adminListGiftPoints_(ss, payload);
+        return jsonResponse({ ok: true, section: 'giftpoints', op: 'adminList', data: allGp });
+      }
+      if (op === 'adminDecide') {
+        return withWriteLock_(function () {
+          var decidedGp = adminDecideGiftPoints_(ss, payload);
+          return jsonResponse({ ok: true, section: 'giftpoints', op: 'adminDecide', data: decidedGp });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for giftpoints.');
     }
 
     if (section === 'orderitems') {
@@ -722,6 +800,10 @@ function doPost(e) {
       if (op === 'adminListCustomers') {
         var customersList = adminListCustomers_(ss, payload);
         return jsonResponse({ ok: true, section: 'chat', op: 'adminListCustomers', data: customersList });
+      }
+      if (op === 'adminGetCustomerProfile') {
+        var profileData = adminGetCustomerProfile_(ss, payload);
+        return jsonResponse({ ok: true, section: 'chat', op: 'adminGetCustomerProfile', data: profileData });
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for chat.');
     }
@@ -3065,8 +3147,16 @@ function resolveChatAttachmentSnapshot_(ss, rawAttachment) {
     if (!foundProd) {
       throw makeAppError_('NOT_FOUND', 'Attached product was not found.');
     }
+    var settingsForProdMeta = readSettingsRawMap_(ss);
+    var prodMetaMap = parseJsonObjectSafe_(settingsForProdMeta.productMeta);
+    var prodMetaEntry = (prodMetaMap && typeof prodMetaMap[id] === 'object' && prodMetaMap[id]) ? prodMetaMap[id] : {};
+    var priceVisibleFlag = prodMetaEntry.priceVisible === undefined ? true : Boolean(prodMetaEntry.priceVisible);
+    var deliveryEligibleFlag = Boolean(prodMetaEntry.deliveryEligible);
+    var giftPtsEnabledFlag = Boolean(prodMetaEntry.giftPointsEnabled);
+    var giftPtsValNum = Number(prodMetaEntry.giftPointsValue);
+    var safeGiftPts = (isFinite(giftPtsValNum) && giftPtsValNum > 0) ? Math.round(giftPtsValNum) : 0;
     var rawPrice = Number(foundProd.price);
-    var safePrice = (isFinite(rawPrice) && rawPrice >= 0) ? Math.round(rawPrice * 100) / 100 : null;
+    var safePrice = (priceVisibleFlag && isFinite(rawPrice) && rawPrice >= 0) ? Math.round(rawPrice * 100) / 100 : null;
     return {
       type: 'product',
       id: id,
@@ -3077,10 +3167,21 @@ function resolveChatAttachmentSnapshot_(ss, rawAttachment) {
       imageUrl: isSafeChatImageUrl_(foundProd.imageUrl || foundProd.image || ''),
       linkPath: '/product/' + encodeURIComponent(id),
       discountLabel: '',
+      priceVisible: priceVisibleFlag,
+      deliveryEligible: deliveryEligibleFlag,
+      giftPointsEnabled: giftPtsEnabledFlag,
+      giftPointsValue: safeGiftPts,
     };
   }
 
   if (type === 'offer') {
+    var settingsForOfferMeta = readSettingsRawMap_(ss);
+    var offerMetaMap = parseJsonObjectSafe_(settingsForOfferMeta.offerMeta);
+    var offerMetaEntry = (offerMetaMap && typeof offerMetaMap[id] === 'object' && offerMetaMap[id]) ? offerMetaMap[id] : {};
+    var offGiftEnabled = Boolean(offerMetaEntry.giftPointsEnabled);
+    var offGiftNum = Number(offerMetaEntry.giftPointsValue);
+    var safeOffGift = (isFinite(offGiftNum) && offGiftNum > 0) ? Math.round(offGiftNum) : 0;
+
     // 1. Check dedicated Offers sheet (active records only)
     var offerRows = readPublicOffers_(ss);
     for (var oi = 0; oi < offerRows.length; oi++) {
@@ -3095,9 +3196,11 @@ function resolveChatAttachmentSnapshot_(ss, rawAttachment) {
           description: String(off.descriptionAr || off.description || off.descriptionEn || '').trim().slice(0, 240),
           price: null,
           originalPrice: null,
-          imageUrl: isSafeChatImageUrl_(off.image || off.imageUrl || ''),
+          imageUrl: isSafeChatImageUrl_(off.image || off.imageUrl || offerMetaEntry.image || ''),
           linkPath: '/offers',
           discountLabel: offDiscountLabel,
+          giftPointsEnabled: offGiftEnabled,
+          giftPointsValue: safeOffGift,
         };
       }
     }
@@ -4287,5 +4390,703 @@ function adminListCustomers_(ss, payload) {
     totalCount: filtered.length,
   };
 }
+
+/* ============================================================================
+ * Additive WhatsApp Pending Orders, Extended Order Status, Gift Points Ledger
+ * & Admin Customer Profile Helpers (preserves all existing sheet headers)
+ * ========================================================================== */
+
+var VALID_ORDER_WORKFLOW_STATUSES = {
+  'new': true,
+  awaiting_confirmation: true,
+  pending: true,
+  confirmed: true,
+  preparing: true,
+  ready: true,
+  delivered: true,
+  cancelled: true,
+};
+
+function parseJsonObjectSafe_(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  try {
+    var parsed = JSON.parse(String(raw));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    return {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function getOrCreateAdditiveSheet_(ss, sheetName, expectedHeaders) {
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+  }
+  return sheet;
+}
+
+function getOrderMetaMap_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.ORDER_META_STORE);
+  var out = {};
+  if (!sheet) return out;
+  var rows = sheetToObjects(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    var oid = String(rows[i].orderId || '').trim();
+    if (!oid) continue;
+    out[oid] = {
+      orderId: oid,
+      customerId: String(rows[i].customerId || '').trim(),
+      idempotencyKey: String(rows[i].idempotencyKey || '').trim(),
+      source: String(rows[i].source || 'checkout').trim(),
+      whatsappMessage: stripFormulaPrefix_(rows[i].whatsappMessage || ''),
+      workflowStatus: String(rows[i].workflowStatus || '').trim(),
+      hasHiddenPriceItems: String(rows[i].hasHiddenPriceItems || '').toLowerCase() === 'true',
+      updatedAt: String(rows[i].updatedAt || '').trim(),
+      createdAt: String(rows[i].createdAt || '').trim(),
+    };
+  }
+  return out;
+}
+
+function findCustomerByCredentialHashOptional_(ss, credentialHash) {
+  var cleanHash = String(credentialHash || '').trim().toLowerCase();
+  if (!cleanHash || cleanHash.length < 32) return null;
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) return null;
+  var rows = sheetToObjects(custSheet);
+  for (var i = 0; i < rows.length; i++) {
+    var storedHash = String(rows[i].credentialHash || '').trim().toLowerCase();
+    var accStatus = String(rows[i].status || 'active').trim().toLowerCase();
+    if (accStatus === 'active' && storedHash && CHAT_HASH_REGEX.test(storedHash) && constantTimeEquals_(storedHash, cleanHash)) {
+      return rows[i];
+    }
+  }
+  return null;
+}
+
+function readGiftPointsRows_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.GIFT_POINTS_STORE);
+  if (!sheet) return [];
+  var rows = sheetToObjects(sheet);
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var eid = String(r.entryId || '').trim();
+    if (!eid) continue;
+    var pts = Number(r.points);
+    out.push({
+      entryId: eid,
+      customerId: String(r.customerId || '').trim(),
+      orderId: String(r.orderId || '').trim(),
+      sourceType: String(r.sourceType || 'product').trim() === 'offer' ? 'offer' : 'product',
+      sourceId: String(r.sourceId || '').trim(),
+      sourceName: stripFormulaPrefix_(r.sourceName || ''),
+      points: isFinite(pts) && pts >= 0 ? Math.round(pts) : 0,
+      approvalStatus: String(r.approvalStatus || 'refused').trim() === 'approved' ? 'approved' : 'refused',
+      notes: stripFormulaPrefix_(r.notes || ''),
+      decidedBy: stripFormulaPrefix_(r.decidedBy || ''),
+      decidedAt: String(r.decidedAt || '').trim(),
+      createdAt: String(r.createdAt || '').trim(),
+    });
+  }
+  return out;
+}
+
+function buildCustomerGiftPointsSummary_(ss, customerId) {
+  var all = readGiftPointsRows_(ss);
+  var records = [];
+  var balance = 0;
+  var totalAwarded = 0;
+  var totalRefused = 0;
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].customerId !== customerId) continue;
+    records.push(all[i]);
+    if (all[i].approvalStatus === 'approved') {
+      balance += all[i].points;
+      totalAwarded += all[i].points;
+    } else {
+      totalRefused += all[i].points;
+    }
+  }
+  records.sort(function (a, b) {
+    return String(b.decidedAt || b.createdAt).localeCompare(String(a.decidedAt || a.createdAt));
+  });
+  return {
+    customerId: customerId,
+    balance: balance,
+    totalAwarded: totalAwarded,
+    totalRefused: totalRefused,
+    records: records,
+  };
+}
+
+function formatEnrichedOrder_(orderRow, itemsByOrder, metaByOrder, gpByOrder) {
+  var oid = String(orderRow.id || '').trim();
+  var meta = metaByOrder[oid] || null;
+  var itemsRaw = itemsByOrder[oid] || [];
+  var mappedItems = [];
+  for (var i = 0; i < itemsRaw.length; i++) {
+    var it = itemsRaw[i];
+    var qty = toSafeInt_(it.quantity) || 1;
+    var priceNum = Number(it.price);
+    var safePrice = isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : 0;
+    mappedItems.push({
+      productId: String(it.productId || '').trim(),
+      nameAr: stripFormulaPrefix_(it.productName || ''),
+      nameEn: stripFormulaPrefix_(it.productName || ''),
+      brand: '',
+      price: safePrice,
+      quantity: qty,
+      image: '',
+    });
+  }
+  var totalNum = Number(orderRow.total);
+  var safeTotal = isFinite(totalNum) && totalNum >= 0 ? Math.round(totalNum * 100) / 100 : 0;
+  var statusRaw = (meta && meta.workflowStatus) ? meta.workflowStatus : String(orderRow.status || 'new').trim().toLowerCase();
+  if (!VALID_ORDER_WORKFLOW_STATUSES[statusRaw]) statusRaw = 'new';
+  return {
+    id: oid,
+    orderNumber: oid,
+    createdAt: String(orderRow.createdAt || (meta ? meta.createdAt : '') || '').trim(),
+    customerName: stripFormulaPrefix_(orderRow.customerName || ''),
+    phone: stripFormulaPrefix_(orderRow.phone || ''),
+    address: stripFormulaPrefix_(orderRow.address || ''),
+    notes: stripFormulaPrefix_(orderRow.notes || ''),
+    deliveryMethod: String(orderRow.address || '').indexOf('استلام') !== -1 ? 'pickup' : 'delivery',
+    paymentMethod: 'cod',
+    items: mappedItems,
+    subtotal: safeTotal,
+    deliveryFee: 0,
+    total: safeTotal,
+    status: statusRaw,
+    isDemo: false,
+    customerId: meta ? meta.customerId : '',
+    source: meta && meta.source === 'whatsapp' ? 'whatsapp' : 'checkout',
+    whatsappMessage: meta ? meta.whatsappMessage : '',
+    hasHiddenPriceItems: meta ? meta.hasHiddenPriceItems : false,
+    idempotencyKey: meta ? meta.idempotencyKey : oid,
+    giftPointsRecords: gpByOrder[oid] || [],
+  };
+}
+
+function buildItemsByOrderMap_(ss) {
+  var itemsSheet = ss.getSheetByName(SHEET_NAMES.ORDER_ITEMS);
+  var map = {};
+  if (!itemsSheet) return map;
+  var rows = sheetToObjects(itemsSheet);
+  for (var i = 0; i < rows.length; i++) {
+    var oid = String(rows[i].orderId || '').trim();
+    if (!oid) continue;
+    if (!map[oid]) map[oid] = [];
+    map[oid].push(rows[i]);
+  }
+  return map;
+}
+
+function buildGiftPointsByOrderMap_(ss) {
+  var rows = readGiftPointsRows_(ss);
+  var map = {};
+  for (var i = 0; i < rows.length; i++) {
+    var oid = rows[i].orderId;
+    if (!oid) continue;
+    if (!map[oid]) map[oid] = [];
+    map[oid].push(rows[i]);
+  }
+  return map;
+}
+
+function createWhatsAppOrder_(ss, payload) {
+  var idempotencyKey = requireSafeIdentifier_(payload.idempotencyKey, 'idempotencyKey', 80);
+  var metaSheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.ORDER_META_STORE, ORDER_META_STORE_HEADERS);
+  var ordersSheet = requireSheet_(ss, SHEET_NAMES.ORDERS);
+  var itemsSheet = requireSheet_(ss, SHEET_NAMES.ORDER_ITEMS);
+  var productsSheet = requireSheet_(ss, SHEET_NAMES.PRODUCTS);
+
+  var ordersHeaderInfo = getSheetHeaders_(ordersSheet);
+  var itemsHeaderInfo = getSheetHeaders_(itemsSheet);
+  var metaHeaderInfo = getSheetHeaders_(metaSheet);
+
+  // Verify optional customer account via credentialHash (never trust raw customerId!)
+  var linkedCustomer = null;
+  if (payload.credentialHash) {
+    linkedCustomer = findCustomerByCredentialHashOptional_(ss, payload.credentialHash);
+    if (!linkedCustomer) {
+      throw makeAppError_('FORBIDDEN', 'Customer account credential is invalid.');
+    }
+  }
+  var verifiedCustomerId = linkedCustomer ? String(linkedCustomer.customerId || '').trim() : '';
+
+  // Idempotency check BEFORE mutating anything
+  var existingMetaRows = sheetToObjects(metaSheet);
+  for (var em = 0; em < existingMetaRows.length; em++) {
+    if (String(existingMetaRows[em].idempotencyKey || '').trim() === idempotencyKey) {
+      var existingId = String(existingMetaRows[em].orderId || '').trim();
+      var existingOrders = sheetToObjects(ordersSheet);
+      var existingRow = null;
+      for (var eo = 0; eo < existingOrders.length; eo++) {
+        if (String(existingOrders[eo].id || '').trim() === existingId) {
+          existingRow = existingOrders[eo];
+          break;
+        }
+      }
+      if (existingRow) {
+        return {
+          deduplicated: true,
+          order: formatEnrichedOrder_(
+            existingRow,
+            buildItemsByOrderMap_(ss),
+            getOrderMetaMap_(ss),
+            buildGiftPointsByOrderMap_(ss)
+          ),
+        };
+      }
+    }
+  }
+
+  if (!Array.isArray(payload.items) || payload.items.length === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'Order must include at least one product.');
+  }
+  if (payload.items.length > 50) {
+    throw makeAppError_('VALIDATION_ERROR', 'Order cannot exceed 50 items.');
+  }
+
+  // Aggregate & verify every product strictly from server Products sheet + productMeta
+  var qtyByProduct = {};
+  var productOrder = [];
+  for (var i = 0; i < payload.items.length; i++) {
+    var ri = payload.items[i];
+    if (!ri || typeof ri !== 'object' || Array.isArray(ri)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Invalid order item.');
+    }
+    var pid = requireSafeIdentifier_(ri.productId, 'items[' + i + '].productId', 120);
+    var qty = requireNonNegativeInteger_(ri.quantity, 'items[' + i + '].quantity');
+    if (qty < 1 || qty > 99) {
+      throw makeAppError_('VALIDATION_ERROR', 'Item quantity must be between 1 and 99.');
+    }
+    if (!Object.prototype.hasOwnProperty.call(qtyByProduct, pid)) {
+      qtyByProduct[pid] = qty;
+      productOrder.push(pid);
+    } else {
+      qtyByProduct[pid] = Math.min(99, qtyByProduct[pid] + qty);
+    }
+  }
+
+  var allProducts = sheetToObjects(productsSheet);
+  var prodById = {};
+  for (var p = 0; p < allProducts.length; p++) {
+    var pRowId = String(allProducts[p].id || '').trim();
+    if (pRowId && isActiveFlag_(allProducts[p].active)) {
+      prodById[pRowId] = allProducts[p];
+    }
+  }
+
+  var settingsMap = readSettingsRawMap_(ss);
+  var prodMetaMap = parseJsonObjectSafe_(settingsMap.productMeta);
+  var currencyAr = String(settingsMap.currencyAr || settingsMap.currency || 'د.ل').trim();
+  var pharmacyTitle = String(settingsMap.nameAr || settingsMap.storeNameAr || 'صيدلية البسمة المركزية').trim();
+
+  var resolvedItems = [];
+  var serverTotal = 0;
+  var hasHiddenPriceItems = false;
+
+  for (var idx = 0; idx < productOrder.length; idx++) {
+    var prodId = productOrder[idx];
+    var prod = prodById[prodId];
+    if (!prod) {
+      throw makeAppError_('NOT_FOUND', 'Product "' + prodId + '" is not active or does not exist.');
+    }
+    var pMeta = (prodMetaMap && typeof prodMetaMap[prodId] === 'object' && prodMetaMap[prodId]) ? prodMetaMap[prodId] : {};
+    var priceVisible = pMeta.priceVisible === undefined ? true : Boolean(pMeta.priceVisible);
+    var rawUnitPrice = Number(prod.price);
+    var unitPrice = (isFinite(rawUnitPrice) && rawUnitPrice >= 0) ? Math.round(rawUnitPrice * 100) / 100 : 0;
+    var itemQty = qtyByProduct[prodId];
+    if (!priceVisible) {
+      hasHiddenPriceItems = true;
+    }
+    var displayUnitPrice = priceVisible ? unitPrice : 0;
+    var lineSubtotal = Math.round(displayUnitPrice * itemQty * 100) / 100;
+    serverTotal = Math.round((serverTotal + lineSubtotal) * 100) / 100;
+    resolvedItems.push({
+      productId: prodId,
+      name: stripFormulaPrefix_(prod.name || prodId),
+      quantity: itemQty,
+      unitPrice: displayUnitPrice,
+      subtotal: lineSubtotal,
+      priceVisible: priceVisible,
+    });
+  }
+
+  // Build authoritative WhatsApp message preserving hidden price honesty
+  var msgLines = [
+    '🟢 طلب منتجات – ' + pharmacyTitle,
+    '',
+    '📦 المنتجات المطلوبة:',
+    '',
+  ];
+  for (var m = 0; m < resolvedItems.length; m++) {
+    var riObj = resolvedItems[m];
+    msgLines.push((m + 1) + '. ' + riObj.name);
+    msgLines.push('   الكمية: ' + riObj.quantity);
+    if (riObj.priceVisible) {
+      msgLines.push('   سعر الوحدة: ' + riObj.unitPrice + ' ' + currencyAr);
+      msgLines.push('   الإجمالي: ' + riObj.subtotal + ' ' + currencyAr);
+    } else {
+      msgLines.push('   السعر: السعر عند الاستفسار');
+    }
+    msgLines.push('');
+  }
+  msgLines.push('━━━━━━━━━━━━');
+  if (hasHiddenPriceItems) {
+    msgLines.push('💰 الإجمالي التقديري للمنتجات الظاهرة: ' + serverTotal + ' ' + currencyAr + ' (يُستكمل التسعير مع الصيدلي)');
+  } else {
+    msgLines.push('💰 إجمالي المنتجات: ' + serverTotal + ' ' + currencyAr);
+  }
+  var whatsappMessage = msgLines.join('\n');
+
+  var nowIso = new Date().toISOString();
+  var orderId = idempotencyKey;
+  var customerName = (linkedCustomer && stripFormulaPrefix_(linkedCustomer.username || '').trim())
+    ? stripFormulaPrefix_(linkedCustomer.username).trim()
+    : 'طلب واتساب';
+
+  // Write to existing Orders sheet preserving exact headers
+  var orderRowArr = new Array(ordersHeaderInfo.headers.length);
+  for (var oc = 0; oc < orderRowArr.length; oc++) orderRowArr[oc] = '';
+  if (ordersHeaderInfo.indexByName.id !== undefined) orderRowArr[ordersHeaderInfo.indexByName.id] = orderId;
+  if (ordersHeaderInfo.indexByName.customerName !== undefined) orderRowArr[ordersHeaderInfo.indexByName.customerName] = sanitizeFormulaText_(customerName);
+  if (ordersHeaderInfo.indexByName.phone !== undefined) orderRowArr[ordersHeaderInfo.indexByName.phone] = '';
+  if (ordersHeaderInfo.indexByName.address !== undefined) orderRowArr[ordersHeaderInfo.indexByName.address] = 'طلب عبر واتساب (بانتظار التأكيد)';
+  if (ordersHeaderInfo.indexByName.total !== undefined) orderRowArr[ordersHeaderInfo.indexByName.total] = serverTotal;
+  if (ordersHeaderInfo.indexByName.status !== undefined) orderRowArr[ordersHeaderInfo.indexByName.status] = 'awaiting_confirmation';
+  if (ordersHeaderInfo.indexByName.notes !== undefined) orderRowArr[ordersHeaderInfo.indexByName.notes] = sanitizeFormulaText_(verifiedCustomerId ? ('whatsapp:' + verifiedCustomerId) : 'whatsapp:anonymous');
+  if (ordersHeaderInfo.indexByName.createdAt !== undefined) orderRowArr[ordersHeaderInfo.indexByName.createdAt] = nowIso;
+  ordersSheet.appendRow(orderRowArr);
+
+  // Write each line item to existing OrderItems sheet
+  for (var li = 0; li < resolvedItems.length; li++) {
+    var lineItem = resolvedItems[li];
+    var itemRowArr = new Array(itemsHeaderInfo.headers.length);
+    for (var ic = 0; ic < itemRowArr.length; ic++) itemRowArr[ic] = '';
+    var itemId = orderId + '-i' + (li + 1);
+    if (itemsHeaderInfo.indexByName.id !== undefined) itemRowArr[itemsHeaderInfo.indexByName.id] = itemId;
+    if (itemsHeaderInfo.indexByName.orderId !== undefined) itemRowArr[itemsHeaderInfo.indexByName.orderId] = orderId;
+    if (itemsHeaderInfo.indexByName.productId !== undefined) itemRowArr[itemsHeaderInfo.indexByName.productId] = lineItem.productId;
+    if (itemsHeaderInfo.indexByName.productName !== undefined) itemRowArr[itemsHeaderInfo.indexByName.productName] = sanitizeFormulaText_(lineItem.name);
+    if (itemsHeaderInfo.indexByName.quantity !== undefined) itemRowArr[itemsHeaderInfo.indexByName.quantity] = lineItem.quantity;
+    if (itemsHeaderInfo.indexByName.price !== undefined) itemRowArr[itemsHeaderInfo.indexByName.price] = lineItem.unitPrice;
+    if (itemsHeaderInfo.indexByName.subtotal !== undefined) itemRowArr[itemsHeaderInfo.indexByName.subtotal] = lineItem.subtotal;
+    itemsSheet.appendRow(itemRowArr);
+  }
+
+  // Write linkage metadata to additive OrderMetaStore sheet
+  var metaRowArr = new Array(metaHeaderInfo.headers.length);
+  for (var mc = 0; mc < metaRowArr.length; mc++) metaRowArr[mc] = '';
+  if (metaHeaderInfo.indexByName.orderId !== undefined) metaRowArr[metaHeaderInfo.indexByName.orderId] = orderId;
+  if (metaHeaderInfo.indexByName.customerId !== undefined) metaRowArr[metaHeaderInfo.indexByName.customerId] = verifiedCustomerId;
+  if (metaHeaderInfo.indexByName.idempotencyKey !== undefined) metaRowArr[metaHeaderInfo.indexByName.idempotencyKey] = idempotencyKey;
+  if (metaHeaderInfo.indexByName.source !== undefined) metaRowArr[metaHeaderInfo.indexByName.source] = 'whatsapp';
+  if (metaHeaderInfo.indexByName.whatsappMessage !== undefined) metaRowArr[metaHeaderInfo.indexByName.whatsappMessage] = sanitizeFormulaText_(whatsappMessage);
+  if (metaHeaderInfo.indexByName.workflowStatus !== undefined) metaRowArr[metaHeaderInfo.indexByName.workflowStatus] = 'awaiting_confirmation';
+  if (metaHeaderInfo.indexByName.hasHiddenPriceItems !== undefined) metaRowArr[metaHeaderInfo.indexByName.hasHiddenPriceItems] = hasHiddenPriceItems ? 'true' : 'false';
+  if (metaHeaderInfo.indexByName.updatedAt !== undefined) metaRowArr[metaHeaderInfo.indexByName.updatedAt] = nowIso;
+  if (metaHeaderInfo.indexByName.createdAt !== undefined) metaRowArr[metaHeaderInfo.indexByName.createdAt] = nowIso;
+  metaSheet.appendRow(metaRowArr);
+
+  var freshOrderRow = {
+    id: orderId,
+    customerName: customerName,
+    phone: '',
+    address: 'طلب عبر واتساب (بانتظار التأكيد)',
+    total: serverTotal,
+    status: 'awaiting_confirmation',
+    notes: verifiedCustomerId ? ('whatsapp:' + verifiedCustomerId) : 'whatsapp:anonymous',
+    createdAt: nowIso,
+  };
+
+  return {
+    deduplicated: false,
+    whatsappMessage: whatsappMessage,
+    order: formatEnrichedOrder_(
+      freshOrderRow,
+      buildItemsByOrderMap_(ss),
+      getOrderMetaMap_(ss),
+      buildGiftPointsByOrderMap_(ss)
+    ),
+  };
+}
+
+function listCustomerOrders_(ss, payload) {
+  var cust = findCustomerByCredentialHashOptional_(ss, payload.credentialHash);
+  if (!cust) {
+    throw makeAppError_('FORBIDDEN', 'Customer account credential is invalid.');
+  }
+  var customerId = String(cust.customerId || '').trim();
+  var ordersSheet = ss.getSheetByName(SHEET_NAMES.ORDERS);
+  if (!ordersSheet) return { orders: [] };
+  var allOrders = sheetToObjects(ordersSheet);
+  var itemsByOrder = buildItemsByOrderMap_(ss);
+  var metaByOrder = getOrderMetaMap_(ss);
+  var gpByOrder = buildGiftPointsByOrderMap_(ss);
+
+  var out = [];
+  for (var i = 0; i < allOrders.length; i++) {
+    var oid = String(allOrders[i].id || '').trim();
+    var meta = metaByOrder[oid];
+    if (!meta || meta.customerId !== customerId) continue;
+    out.push(formatEnrichedOrder_(allOrders[i], itemsByOrder, metaByOrder, gpByOrder));
+  }
+  out.sort(function (a, b) {
+    return String(b.createdAt).localeCompare(String(a.createdAt));
+  });
+  return { orders: out };
+}
+
+function listAdminOrdersEnriched_(ss, payload) {
+  var ordersSheet = ss.getSheetByName(SHEET_NAMES.ORDERS);
+  if (!ordersSheet) return { orders: [] };
+  var allOrders = sheetToObjects(ordersSheet);
+  var itemsByOrder = buildItemsByOrderMap_(ss);
+  var metaByOrder = getOrderMetaMap_(ss);
+  var gpByOrder = buildGiftPointsByOrderMap_(ss);
+  var filterCustomerId = payload && payload.customerId ? String(payload.customerId).trim() : '';
+
+  var out = [];
+  for (var i = 0; i < allOrders.length; i++) {
+    var enriched = formatEnrichedOrder_(allOrders[i], itemsByOrder, metaByOrder, gpByOrder);
+    if (filterCustomerId && enriched.customerId !== filterCustomerId) continue;
+    out.push(enriched);
+  }
+  out.sort(function (a, b) {
+    return String(b.createdAt).localeCompare(String(a.createdAt));
+  });
+  return { orders: out };
+}
+
+function updateOrderWorkflowStatus_(ss, payload) {
+  var orderId = requireSafeIdentifier_(payload.orderId || payload.id, 'orderId', 120);
+  var nextStatus = String(payload.status || '').trim().toLowerCase();
+  if (!VALID_ORDER_WORKFLOW_STATUSES[nextStatus]) {
+    throw makeAppError_('VALIDATION_ERROR', 'Invalid order status "' + nextStatus + '".');
+  }
+
+  var ordersSheet = requireSheet_(ss, SHEET_NAMES.ORDERS);
+  var ordersHeaderInfo = getSheetHeaders_(ordersSheet);
+  var idCol = ordersHeaderInfo.indexByName.id;
+  var statusCol = ordersHeaderInfo.indexByName.status;
+  if (idCol === undefined || statusCol === undefined) {
+    throw makeAppError_('SCHEMA_MISMATCH', 'Orders sheet missing id or status column.');
+  }
+  var rowIndex = findRowIndexByColumnValueStrict_(ordersSheet, idCol, orderId);
+  if (rowIndex === -1) {
+    throw makeAppError_('NOT_FOUND', 'Order not found.');
+  }
+  var nowIso = new Date().toISOString();
+  ordersSheet.getRange(rowIndex, statusCol + 1).setValue(nextStatus);
+
+  var metaSheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.ORDER_META_STORE, ORDER_META_STORE_HEADERS);
+  var metaHeaderInfo = getSheetHeaders_(metaSheet);
+  var metaRowIdx = findRowIndexByColumnValueStrict_(metaSheet, metaHeaderInfo.indexByName.orderId, orderId);
+  if (metaRowIdx !== -1) {
+    if (metaHeaderInfo.indexByName.workflowStatus !== undefined) {
+      metaSheet.getRange(metaRowIdx, metaHeaderInfo.indexByName.workflowStatus + 1).setValue(nextStatus);
+    }
+    if (metaHeaderInfo.indexByName.updatedAt !== undefined) {
+      metaSheet.getRange(metaRowIdx, metaHeaderInfo.indexByName.updatedAt + 1).setValue(nowIso);
+    }
+  } else {
+    var mArr = new Array(metaHeaderInfo.headers.length);
+    for (var mi = 0; mi < mArr.length; mi++) mArr[mi] = '';
+    if (metaHeaderInfo.indexByName.orderId !== undefined) mArr[metaHeaderInfo.indexByName.orderId] = orderId;
+    if (metaHeaderInfo.indexByName.idempotencyKey !== undefined) mArr[metaHeaderInfo.indexByName.idempotencyKey] = orderId;
+    if (metaHeaderInfo.indexByName.source !== undefined) mArr[metaHeaderInfo.indexByName.source] = 'checkout';
+    if (metaHeaderInfo.indexByName.workflowStatus !== undefined) mArr[metaHeaderInfo.indexByName.workflowStatus] = nextStatus;
+    if (metaHeaderInfo.indexByName.updatedAt !== undefined) mArr[metaHeaderInfo.indexByName.updatedAt] = nowIso;
+    if (metaHeaderInfo.indexByName.createdAt !== undefined) mArr[metaHeaderInfo.indexByName.createdAt] = nowIso;
+    metaSheet.appendRow(mArr);
+  }
+
+  return { orderId: orderId, status: nextStatus, updatedAt: nowIso };
+}
+
+function listCustomerGiftPoints_(ss, payload) {
+  var cust = findCustomerByCredentialHashOptional_(ss, payload.credentialHash);
+  if (!cust) {
+    throw makeAppError_('FORBIDDEN', 'Customer account credential is invalid.');
+  }
+  return buildCustomerGiftPointsSummary_(ss, String(cust.customerId || '').trim());
+}
+
+function adminListGiftPoints_(ss, payload) {
+  var all = readGiftPointsRows_(ss);
+  var filterCust = payload && payload.customerId ? String(payload.customerId).trim() : '';
+  var filterOrd = payload && payload.orderId ? String(payload.orderId).trim() : '';
+  var records = [];
+  for (var i = 0; i < all.length; i++) {
+    if (filterCust && all[i].customerId !== filterCust) continue;
+    if (filterOrd && all[i].orderId !== filterOrd) continue;
+    records.push(all[i]);
+  }
+  records.sort(function (a, b) {
+    return String(b.decidedAt || b.createdAt).localeCompare(String(a.decidedAt || a.createdAt));
+  });
+  return { records: records, totalCount: records.length };
+}
+
+function adminDecideGiftPoints_(ss, payload) {
+  var orderId = requireSafeIdentifier_(payload.orderId, 'orderId', 120);
+  var sourceType = String(payload.sourceType || 'product').trim().toLowerCase();
+  if (sourceType !== 'product' && sourceType !== 'offer') {
+    throw makeAppError_('VALIDATION_ERROR', 'sourceType must be "product" or "offer".');
+  }
+  var sourceId = requireSafeIdentifier_(payload.sourceId, 'sourceId', 120);
+  var decision = String(payload.decision || payload.approvalStatus || '').trim().toLowerCase();
+  if (decision !== 'approved' && decision !== 'refused') {
+    throw makeAppError_('VALIDATION_ERROR', 'decision must be "approved" or "refused".');
+  }
+  var notes = payload.notes ? String(payload.notes).trim().slice(0, 300) : '';
+
+  // Strictly verify order exists, is DELIVERED, and has an associated customerId
+  var ordersSheet = requireSheet_(ss, SHEET_NAMES.ORDERS);
+  var orderRows = sheetToObjects(ordersSheet);
+  var orderRow = null;
+  for (var oi = 0; oi < orderRows.length; oi++) {
+    if (String(orderRows[oi].id || '').trim() === orderId) {
+      orderRow = orderRows[oi];
+      break;
+    }
+  }
+  if (!orderRow) {
+    throw makeAppError_('NOT_FOUND', 'Order not found.');
+  }
+  var metaByOrder = getOrderMetaMap_(ss);
+  var meta = metaByOrder[orderId];
+  var effectiveStatus = (meta && meta.workflowStatus) ? meta.workflowStatus : String(orderRow.status || '').trim().toLowerCase();
+  if (effectiveStatus !== 'delivered') {
+    throw makeAppError_('CONFLICT', 'Gift points can only be decided after delivery is confirmed (status: delivered).');
+  }
+  var customerId = meta && meta.customerId ? meta.customerId : '';
+  if (!customerId) {
+    throw makeAppError_('CONFLICT', 'Order is not linked to a persistent customer account.');
+  }
+
+  // Prevent duplicate point award/decision for (orderId, sourceType, sourceId)
+  var existingRecords = readGiftPointsRows_(ss);
+  for (var ei = 0; ei < existingRecords.length; ei++) {
+    var rec = existingRecords[ei];
+    if (rec.orderId === orderId && rec.sourceType === sourceType && rec.sourceId === sourceId) {
+      throw makeAppError_('CONFLICT', 'Gift points for this item and order have already been recorded.');
+    }
+  }
+
+  // Compute eligible points strictly from server Settings (productMeta / offerMeta) — never trust frontend points
+  var settingsMap = readSettingsRawMap_(ss);
+  var points = 0;
+  var sourceName = sourceId;
+  if (sourceType === 'product') {
+    var pMetaMap = parseJsonObjectSafe_(settingsMap.productMeta);
+    var pMeta = (pMetaMap && typeof pMetaMap[sourceId] === 'object' && pMetaMap[sourceId]) ? pMetaMap[sourceId] : {};
+    if (!pMeta.giftPointsEnabled || !(Number(pMeta.giftPointsValue) > 0)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Gift points are not enabled for this product.');
+    }
+    var itemQty = 1;
+    var itemsByOrder = buildItemsByOrderMap_(ss);
+    var orderItems = itemsByOrder[orderId] || [];
+    var foundInOrder = false;
+    for (var li = 0; li < orderItems.length; li++) {
+      if (String(orderItems[li].productId || '').trim() === sourceId) {
+        itemQty = Math.max(1, toSafeInt_(orderItems[li].quantity) || 1);
+        sourceName = stripFormulaPrefix_(orderItems[li].productName || sourceId);
+        foundInOrder = true;
+        break;
+      }
+    }
+    if (!foundInOrder) {
+      throw makeAppError_('VALIDATION_ERROR', 'Product is not part of the specified order.');
+    }
+    points = Math.round(Number(pMeta.giftPointsValue)) * itemQty;
+  } else {
+    var oMetaMap = parseJsonObjectSafe_(settingsMap.offerMeta);
+    var oMeta = (oMetaMap && typeof oMetaMap[sourceId] === 'object' && oMetaMap[sourceId]) ? oMetaMap[sourceId] : {};
+    if (!oMeta.giftPointsEnabled || !(Number(oMeta.giftPointsValue) > 0)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Gift points are not enabled for this offer.');
+    }
+    points = Math.round(Number(oMeta.giftPointsValue));
+    sourceName = payload.sourceName ? String(payload.sourceName).trim().slice(0, 140) : sourceId;
+  }
+
+  var gpSheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.GIFT_POINTS_STORE, GIFT_POINTS_STORE_HEADERS);
+  var gpHeaderInfo = getSheetHeaders_(gpSheet);
+  var nowIso = new Date().toISOString();
+  var entryId = 'gp-' + orderId + '-' + sourceType + '-' + sourceId;
+
+  var rowArr = new Array(gpHeaderInfo.headers.length);
+  for (var ri = 0; ri < rowArr.length; ri++) rowArr[ri] = '';
+  if (gpHeaderInfo.indexByName.entryId !== undefined) rowArr[gpHeaderInfo.indexByName.entryId] = entryId;
+  if (gpHeaderInfo.indexByName.customerId !== undefined) rowArr[gpHeaderInfo.indexByName.customerId] = customerId;
+  if (gpHeaderInfo.indexByName.orderId !== undefined) rowArr[gpHeaderInfo.indexByName.orderId] = orderId;
+  if (gpHeaderInfo.indexByName.sourceType !== undefined) rowArr[gpHeaderInfo.indexByName.sourceType] = sourceType;
+  if (gpHeaderInfo.indexByName.sourceId !== undefined) rowArr[gpHeaderInfo.indexByName.sourceId] = sourceId;
+  if (gpHeaderInfo.indexByName.sourceName !== undefined) rowArr[gpHeaderInfo.indexByName.sourceName] = sanitizeFormulaText_(sourceName);
+  if (gpHeaderInfo.indexByName.points !== undefined) rowArr[gpHeaderInfo.indexByName.points] = points;
+  if (gpHeaderInfo.indexByName.approvalStatus !== undefined) rowArr[gpHeaderInfo.indexByName.approvalStatus] = decision;
+  if (gpHeaderInfo.indexByName.notes !== undefined) rowArr[gpHeaderInfo.indexByName.notes] = sanitizeFormulaText_(notes);
+  if (gpHeaderInfo.indexByName.decidedBy !== undefined) rowArr[gpHeaderInfo.indexByName.decidedBy] = 'pharmacist';
+  if (gpHeaderInfo.indexByName.decidedAt !== undefined) rowArr[gpHeaderInfo.indexByName.decidedAt] = nowIso;
+  if (gpHeaderInfo.indexByName.createdAt !== undefined) rowArr[gpHeaderInfo.indexByName.createdAt] = nowIso;
+  gpSheet.appendRow(rowArr);
+
+  return {
+    record: {
+      entryId: entryId,
+      customerId: customerId,
+      orderId: orderId,
+      sourceType: sourceType,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      points: points,
+      approvalStatus: decision,
+      notes: notes,
+      decidedBy: 'pharmacist',
+      decidedAt: nowIso,
+      createdAt: nowIso,
+    },
+    summary: buildCustomerGiftPointsSummary_(ss, customerId),
+  };
+}
+
+function adminGetCustomerProfile_(ss, payload) {
+  var customerId = requireSafeIdentifier_(payload.customerId, 'customerId', 120);
+  var custSheet = ss.getSheetByName(SHEET_NAMES.CUSTOMERS_STORE);
+  if (!custSheet) {
+    throw makeAppError_('NOT_FOUND', 'Customer account not found.');
+  }
+  var custRows = sheetToObjects(custSheet);
+  var foundCust = null;
+  for (var i = 0; i < custRows.length; i++) {
+    if (String(custRows[i].customerId || '').trim() === customerId) {
+      foundCust = custRows[i];
+      break;
+    }
+  }
+  if (!foundCust) {
+    throw makeAppError_('NOT_FOUND', 'Customer account not found.');
+  }
+  var customerPub = formatCustomerPublic_(foundCust);
+  var conversations = listAccountConversations_(ss, foundCust);
+  var ordersResult = listAdminOrdersEnriched_(ss, { customerId: customerId });
+  var giftPoints = buildCustomerGiftPointsSummary_(ss, customerId);
+  return {
+    customer: customerPub,
+    conversations: conversations,
+    orders: ordersResult.orders,
+    giftPoints: giftPoints,
+  };
+}
+
 
 

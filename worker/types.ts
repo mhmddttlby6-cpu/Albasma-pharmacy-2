@@ -47,6 +47,24 @@ export type AppsScriptPostOperation =
   | { section: 'settings'; op: 'set'; payload: { key: string; value: unknown } }
   | { section: 'orders'; op: 'list'; payload?: Record<string, never> }
   | { section: 'orders'; op: 'create'; payload: Record<string, unknown> }
+  | { section: 'orders'; op: 'createWhatsAppOrder'; payload: Record<string, unknown> }
+  | { section: 'orders'; op: 'listCustomerOrders'; payload: { credentialHash: string } }
+  | { section: 'orders'; op: 'listAdminOrdersEnriched'; payload?: Record<string, unknown> }
+  | { section: 'orders'; op: 'updateStatus'; payload: { orderId: string; status: string } }
+  | { section: 'giftpoints'; op: 'listCustomer'; payload: { credentialHash: string } }
+  | { section: 'giftpoints'; op: 'adminList'; payload?: { customerId?: string; orderId?: string } }
+  | {
+      section: 'giftpoints';
+      op: 'adminDecide';
+      payload: {
+        orderId: string;
+        sourceType: 'product' | 'offer';
+        sourceId: string;
+        approvalStatus: 'approved' | 'refused';
+        decision?: 'approved' | 'refused';
+        notes?: string;
+      };
+    }
   | { section: 'orderitems'; op: 'list'; payload?: { orderId?: string } }
   | { section: 'inventory'; op: 'adjustStock'; payload: { productId: string; delta: number } }
   | { section: 'media'; op: 'list'; payload?: { entityType?: string; entityId?: string } }
@@ -78,7 +96,8 @@ export type AppsScriptPostOperation =
   | { section: 'chat'; op: 'updateCustomerUsername'; payload: { credentialHash: string; username: string } }
   | { section: 'chat'; op: 'verifyCustomerAccount'; payload: { customerId: string; credentialHash: string } }
   | { section: 'chat'; op: 'linkLegacyConversation'; payload: { credentialHash: string; conversationId: string; legacyAccessTokenHash: string } }
-  | { section: 'chat'; op: 'adminListCustomers'; payload: Record<string, unknown> };
+  | { section: 'chat'; op: 'adminListCustomers'; payload: Record<string, unknown> }
+  | { section: 'chat'; op: 'adminGetCustomerProfile'; payload: { customerId: string } };
 
 export interface AppsScriptErrorBody {
   ok: false;

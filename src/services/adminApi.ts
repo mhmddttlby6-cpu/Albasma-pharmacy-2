@@ -1,20 +1,30 @@
 import { apiRequest, ApiJsonResponse } from './apiClient';
 import type { PublicMediaAsset } from './mediaApi';
 import {
+  AdminCustomerFullProfile,
   Brand,
   Category,
   CategoryMetaMap,
   GalleryCategory,
   GalleryItem,
+  GiftPointApprovalStatus,
+  GiftPointRecord,
   GiftRewardItem,
   LoyaltyConfig,
   Offer,
+  OfferMetaMap,
+  Order,
+  OrderStatus,
   PharmacySettings,
   Product,
+  ProductAudienceFilter,
+  ProductMetaMap,
   PromoAspectRatio,
   PromoCarouselItem,
   PromoCarouselItemType,
   PromoCarouselTargetType,
+  PromoStripItem,
+  PromoStripSettings,
   PromoTextPosition,
   StorefrontConfig,
   StorefrontFontFamily,
@@ -25,6 +35,8 @@ import {
   TopNavItemConfig,
   TopNavTargetRoute,
   TopNavTone,
+  VisualStorefrontPayload,
+  VisualStorefrontVersion,
 } from '../types/pharmacy';
 
 /**
@@ -1343,3 +1355,217 @@ export function submitPublicOrder(
     body: payload,
   });
 }
+
+// ─── Parsers & Serializers for New Synchronized Storefront Settings ───
+
+const VALID_AUDIENCES = new Set<ProductAudienceFilter>(['men', 'women', 'children', 'seniors', 'babies_diapers']);
+
+export function parseProductMetaSetting(rows: SheetSettingRow[]): ProductMetaMap | null {
+  const parsed = parseJsonRowObject(rows, 'productMeta');
+  if (parsed === undefined) return null;
+  if (parsed === null) return {};
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const out: ProductMetaMap = {};
+  for (const [id, raw] of Object.entries(parsed as Record<string, unknown>)) {
+    const cleanId = id.trim();
+    if (!cleanId || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const obj = raw as Record<string, unknown>;
+    const audiences = Array.isArray(obj.audiences)
+      ? obj.audiences
+          .map((a) => String(a || '').trim().toLowerCase() as ProductAudienceFilter)
+          .filter((a) => VALID_AUDIENCES.has(a))
+      : undefined;
+    const ptsNum = Number(obj.giftPointsValue);
+    out[cleanId] = {
+      ...(audiences ? { audiences } : {}),
+      ...(obj.priceVisible !== undefined ? { priceVisible: parseBoolFlag(obj.priceVisible, true) } : {}),
+      ...(obj.deliveryEligible !== undefined ? { deliveryEligible: parseBoolFlag(obj.deliveryEligible, false) } : {}),
+      ...(obj.giftPointsEnabled !== undefined ? { giftPointsEnabled: parseBoolFlag(obj.giftPointsEnabled, false) } : {}),
+      ...(Number.isFinite(ptsNum) && ptsNum >= 0 ? { giftPointsValue: Math.round(ptsNum) } : {}),
+    };
+  }
+  return out;
+}
+
+export function serializeProductMetaForRemote(map: ProductMetaMap): string {
+  return JSON.stringify(map);
+}
+
+export function parseOfferMetaSetting(rows: SheetSettingRow[]): OfferMetaMap | null {
+  const parsed = parseJsonRowObject(rows, 'offerMeta');
+  if (parsed === undefined) return null;
+  if (parsed === null) return {};
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const out: OfferMetaMap = {};
+  for (const [id, raw] of Object.entries(parsed as Record<string, unknown>)) {
+    const cleanId = id.trim();
+    if (!cleanId || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const obj = raw as Record<string, unknown>;
+    const ptsNum = Number(obj.giftPointsValue);
+    const img = typeof obj.image === 'string' && isRemoteSafeImageUrl(obj.image) ? obj.image.trim() : undefined;
+    out[cleanId] = {
+      ...(obj.giftPointsEnabled !== undefined ? { giftPointsEnabled: parseBoolFlag(obj.giftPointsEnabled, false) } : {}),
+      ...(Number.isFinite(ptsNum) && ptsNum >= 0 ? { giftPointsValue: Math.round(ptsNum) } : {}),
+      ...(img !== undefined ? { image: img } : {}),
+    };
+  }
+  return out;
+}
+
+export function serializeOfferMetaForRemote(map: OfferMetaMap): string {
+  return JSON.stringify(map);
+}
+
+export function parsePromoStripItemsSetting(rows: SheetSettingRow[]): PromoStripItem[] | null {
+  const parsed = parseJsonRowObject(rows, 'promoStripItems');
+  if (parsed === undefined) return null;
+  if (parsed === null) return [];
+  if (!Array.isArray(parsed)) return null;
+  const out: PromoStripItem[] = [];
+  const seen = new Set<string>();
+  parsed.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const obj = raw as Record<string, unknown>;
+    const id = String(obj.id || '').trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const rawImg = typeof obj.imageUrl === 'string' ? obj.imageUrl.trim() : '';
+    const imageUrl = rawImg && isRemoteSafeImageUrl(rawImg) ? rawImg : '';
+    out.push({
+      id,
+      kind: (String(obj.kind || 'image_text').trim().toLowerCase() as PromoStripItem['kind']),
+      titleAr: String(obj.titleAr || '').trim(),
+      subtitleAr: String(obj.subtitleAr || '').trim(),
+      badgeAr: String(obj.badgeAr || '').trim(),
+      imageUrl,
+      bgColor: typeof obj.bgColor === 'string' && SAFE_HEX_RE.test(obj.bgColor.trim()) ? obj.bgColor.trim() : '#F0F9FF',
+      textColor: typeof obj.textColor === 'string' && SAFE_HEX_RE.test(obj.textColor.trim()) ? obj.textColor.trim() : '#0F2433',
+      accentColor: typeof obj.accentColor === 'string' && SAFE_HEX_RE.test(obj.accentColor.trim()) ? obj.accentColor.trim() : '#1D6F8A',
+      destinationType: (String(obj.destinationType || 'route').trim().toLowerCase() as PromoStripItem['destinationType']),
+      destinationValue: String(obj.destinationValue || '').trim(),
+      chatPrefillMessage: String(obj.chatPrefillMessage || '').trim(),
+      enabled: parseBoolFlag(obj.enabled, true),
+      order: Number.isFinite(Number(obj.order)) ? Math.floor(Number(obj.order)) : idx + 1,
+    });
+  });
+  return out.sort((a, b) => a.order - b.order);
+}
+
+export function serializePromoStripItemsForRemote(items: PromoStripItem[]): string {
+  return JSON.stringify([...items].sort((a, b) => a.order - b.order).map((it, idx) => ({ ...it, order: idx + 1 })));
+}
+
+export const DEFAULT_PROMO_STRIP_SETTINGS: PromoStripSettings = {
+  enabled: true,
+  autoplay: true,
+  intervalMs: 4200,
+  heightPx: 68,
+  cardWidthPx: 210,
+  borderRadiusPx: 12,
+  showArrows: true,
+};
+
+export function parsePromoStripSettingsSetting(rows: SheetSettingRow[]): PromoStripSettings | null {
+  const parsed = parseJsonRowObject(rows, 'promoStripSettings');
+  if (parsed === undefined || parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  return {
+    enabled: parseBoolFlag(obj.enabled, DEFAULT_PROMO_STRIP_SETTINGS.enabled),
+    autoplay: parseBoolFlag(obj.autoplay, DEFAULT_PROMO_STRIP_SETTINGS.autoplay),
+    intervalMs: Math.max(1500, Math.min(15000, Math.round(Number(obj.intervalMs ?? DEFAULT_PROMO_STRIP_SETTINGS.intervalMs)))),
+    heightPx: Math.max(44, Math.min(180, Math.round(Number(obj.heightPx ?? DEFAULT_PROMO_STRIP_SETTINGS.heightPx)))),
+    cardWidthPx: Math.max(120, Math.min(420, Math.round(Number(obj.cardWidthPx ?? DEFAULT_PROMO_STRIP_SETTINGS.cardWidthPx)))),
+    borderRadiusPx: Math.max(0, Math.min(32, Math.round(Number(obj.borderRadiusPx ?? DEFAULT_PROMO_STRIP_SETTINGS.borderRadiusPx)))),
+    showArrows: parseBoolFlag(obj.showArrows, DEFAULT_PROMO_STRIP_SETTINGS.showArrows),
+  };
+}
+
+export function parseVisualStorefrontSetting(
+  rows: SheetSettingRow[],
+  key: 'storefrontPublished' | 'storefrontDraft',
+): VisualStorefrontPayload | null {
+  const parsed = parseJsonRowObject(rows, key);
+  if (parsed === undefined || parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  return {
+    schemaVersion: 1,
+    elements: (obj.elements && typeof obj.elements === 'object' && !Array.isArray(obj.elements)
+      ? (obj.elements as VisualStorefrontPayload['elements'])
+      : {}),
+    sectionOrder: Array.isArray(obj.sectionOrder)
+      ? obj.sectionOrder.map((k) => String(k || '').trim()).filter(Boolean)
+      : [],
+    duplicates: Array.isArray(obj.duplicates)
+      ? (obj.duplicates as VisualStorefrontPayload['duplicates'])
+      : [],
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+  };
+}
+
+export function parseStorefrontVersionsSetting(rows: SheetSettingRow[]): VisualStorefrontVersion[] | null {
+  const parsed = parseJsonRowObject(rows, 'storefrontVersions');
+  if (parsed === undefined) return null;
+  if (parsed === null) return [];
+  if (!Array.isArray(parsed)) return null;
+  return parsed as VisualStorefrontVersion[];
+}
+
+// ─── Admin Orders, Customer Profile & Gift Points API ───
+
+export async function listAdminOrdersEnriched(): Promise<ApiJsonResponse<Order[]>> {
+  const res = await apiRequest<Order[] | { orders?: Order[] }>('/api/admin/orders', { method: 'GET' });
+  const list = Array.isArray(res.data)
+    ? res.data
+    : res.data && Array.isArray(res.data.orders)
+    ? res.data.orders
+    : [];
+  return { ...res, data: list };
+}
+
+export function updateAdminOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+): Promise<ApiJsonResponse<{ orderId: string; status: OrderStatus; updatedAt: string }>> {
+  return apiRequest(`/api/admin/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    body: { status },
+  });
+}
+
+export function fetchAdminCustomerProfile(
+  customerId: string,
+): Promise<ApiJsonResponse<AdminCustomerFullProfile>> {
+  return apiRequest<AdminCustomerFullProfile>(
+    `/api/admin/customers/${encodeURIComponent(customerId)}/profile`,
+    { method: 'GET' },
+  );
+}
+
+export function listAdminGiftPoints(filter?: {
+  customerId?: string;
+  orderId?: string;
+}): Promise<ApiJsonResponse<GiftPointRecord[]>> {
+  const params = new URLSearchParams();
+  if (filter?.customerId) params.set('customerId', filter.customerId);
+  if (filter?.orderId) params.set('orderId', filter.orderId);
+  const qs = params.toString();
+  return apiRequest<GiftPointRecord[]>(`/api/admin/gift-points${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+  });
+}
+
+export function decideAdminGiftPoints(input: {
+  orderId: string;
+  sourceType: 'product' | 'offer';
+  sourceId: string;
+  approvalStatus: GiftPointApprovalStatus;
+  notes?: string;
+}): Promise<ApiJsonResponse<{ record: GiftPointRecord; deduplicated?: boolean }>> {
+  return apiRequest('/api/admin/gift-points/decide', {
+    method: 'POST',
+    body: input,
+  });
+}
+

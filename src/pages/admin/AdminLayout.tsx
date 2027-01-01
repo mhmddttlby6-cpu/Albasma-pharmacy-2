@@ -28,7 +28,7 @@ import {fetchAdminChatInbox, showBrowserChatNotification} from '../../services/c
 
 const NAV_ITEMS: {id: AdminSection; labelAr: string; labelEn: string; icon: typeof LayoutDashboard}[] = [
   {id: 'overview', labelAr: 'نظرة عامة', labelEn: 'Overview', icon: LayoutDashboard},
-  {id: 'storefront', labelAr: 'تخصيص واجهة المتجر', labelEn: 'Storefront', icon: Palette},
+  {id: 'storefront', labelAr: 'تصميم واجهة المتجر', labelEn: 'Storefront Design', icon: Palette},
   {id: 'products', labelAr: 'إدارة المنتجات', labelEn: 'Products', icon: Package},
   {id: 'categories', labelAr: 'الأقسام والفروع', labelEn: 'Categories', icon: FolderTree},
   {id: 'brands', labelAr: 'العلامات التجارية', labelEn: 'Brands', icon: Sparkles},

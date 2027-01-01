@@ -50,14 +50,17 @@ import {
   validateChatStatus,
   validateChatUsername,
   validateCreateChatConversationPayload,
+  validateGiftPointDecision,
   validateLinkLegacyConversationPayload,
   validateMediaEntityType,
   validateMediaUploadPayload,
   validateOfferPayload,
+  validateOrderStatusUpdate,
   validateProductPayload,
   validatePublicOrderPayload,
   validateSettingEntry,
   validateStockAdjustment,
+  validateWhatsAppOrderPayload,
 } from './validation';
 
 const ALLOWED_APPS_SCRIPT_HOSTS = new Set<string>([
@@ -1037,6 +1040,86 @@ async function handleAdminApiRequest(
     );
   }
 
+  // 13. Enriched Admin Orders, Status Transitions, Customer Profile & Gift Points
+  if (pathname === '/api/admin/orders') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'orders',
+        op: 'listAdminOrdersEnriched',
+        payload: {},
+      }),
+    );
+  }
+
+  const adminOrderStatusMatch = pathname.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
+  if (adminOrderStatusMatch) {
+    if (method !== 'PATCH' && method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const orderId = requireSafeId(safeDecodeSegment(adminOrderStatusMatch[1]), 'orderId', 120);
+    const { status } = validateOrderStatusUpdate(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'orders',
+        op: 'updateStatus',
+        payload: { orderId, status },
+      }),
+    );
+  }
+
+  const adminCustomerProfileMatch = pathname.match(/^\/api\/admin\/customers\/([^/]+)\/profile$/);
+  if (adminCustomerProfileMatch) {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const customerId = requireSafeId(safeDecodeSegment(adminCustomerProfileMatch[1]), 'customerId', 120);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'chat',
+        op: 'adminGetCustomerProfile',
+        payload: { customerId },
+      }),
+    );
+  }
+
+  if (pathname === '/api/admin/gift-points') {
+    if (method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const customerId = (url.searchParams.get('customerId') || '').trim().slice(0, 120);
+    const orderId = (url.searchParams.get('orderId') || '').trim().slice(0, 120);
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'giftpoints',
+        op: 'adminList',
+        payload: {
+          ...(customerId ? { customerId: requireSafeId(customerId, 'customerId', 120) } : {}),
+          ...(orderId ? { orderId: requireSafeId(orderId, 'orderId', 120) } : {}),
+        },
+      }),
+    );
+  }
+
+  if (pathname === '/api/admin/gift-points/decide') {
+    if (method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const payload = validateGiftPointDecision(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(
+      await callAppsScriptPost(env, {
+        section: 'giftpoints',
+        op: 'adminDecide',
+        payload: {
+          ...payload,
+          decision: payload.approvalStatus,
+        },
+      }),
+    );
+  }
+
   return errorResponse(404, 'NOT_FOUND', 'Admin API endpoint not found.');
 }
 
@@ -1570,6 +1653,118 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     }
   }
 
+  // 3b. WhatsApp pending order creation (idempotent, linked to persistent customer account when token provided)
+  if (pathname === '/api/orders/whatsapp') {
+    if (request.method !== 'POST') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return errorResponse(403, 'CSRF_REJECTED', 'Cross-origin request rejected.');
+    }
+    if (isOrderBurstLimited(request) || isOrderRateLimited(request)) {
+      return errorResponse(429, 'RATE_LIMITED', 'تم إرسال عدد كبير من الطلبات. يرجى الانتظار قليلاً والمحاولة مجدداً.');
+    }
+    recordOrderBurstAttempt(request);
+    try {
+      const payload = validateWhatsAppOrderPayload(await parseRequestJsonBody(request, 32768));
+      const rawToken = extractChatToken(request);
+      let credentialHash = '';
+      if (rawToken) {
+        const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+        credentialHash = await sha256Hex(accessToken);
+      }
+      const upstream = await callAppsScriptPost<{ deduplicated?: boolean }>(
+        env,
+        {
+          section: 'orders',
+          op: 'createWhatsAppOrder',
+          payload: {
+            ...payload,
+            ...(credentialHash ? { credentialHash } : {}),
+          },
+        },
+        { timeoutMs: APPS_SCRIPT_ORDER_TIMEOUT_MS },
+      );
+      if (!upstream.ok) {
+        const mapped = mapAdminUpstreamResponse(upstream);
+        if (mapped.status < 500) recordOrderAttempt(request);
+        return mapped;
+      }
+      if (!upstream.data?.deduplicated) recordOrderAttempt(request);
+      return jsonResponse(upstream, upstream.data?.deduplicated ? 200 : 201, 'no-store');
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        console.error('[worker-wa-order]', err.code);
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      console.error('[worker-wa-order]', 'INTERNAL_ERROR');
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unable to record WhatsApp order right now.');
+    }
+  }
+
+  // 3c. Customer-isolated order history & Gift Points summary
+  if (pathname === '/api/orders/my') {
+    if (request.method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    try {
+      const rawToken = extractChatToken(request);
+      if (!rawToken) {
+        return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالحساب مطلوب.');
+      }
+      const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+      const credentialHash = await sha256Hex(accessToken);
+      return mapChatUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'orders',
+          op: 'listCustomerOrders',
+          payload: { credentialHash },
+        }),
+      );
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unable to load customer orders.');
+    }
+  }
+
+  if (pathname === '/api/gift-points/my') {
+    if (request.method !== 'GET') {
+      return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+    try {
+      const rawToken = extractChatToken(request);
+      if (!rawToken) {
+        return errorResponse(401, 'UNAUTHORIZED', 'رمز الوصول الخاص بالحساب مطلوب.');
+      }
+      const accessToken = validateChatAccessToken(rawToken, 'X-Chat-Token');
+      const credentialHash = await sha256Hex(accessToken);
+      return mapChatUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'giftpoints',
+          op: 'listCustomer',
+          payload: { credentialHash },
+        }),
+      );
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return errorResponse(400, 'VALIDATION_ERROR', err.message);
+      }
+      if (err instanceof WorkerProxyError) {
+        return errorResponse(err.status, err.code, err.safeMessage);
+      }
+      return errorResponse(500, 'INTERNAL_ERROR', 'Unable to load gift points.');
+    }
+  }
+
   // 4. Public read-only storefront proxy routes backed by apps-script/Code.gs doGet(e)
   if (Object.prototype.hasOwnProperty.call(PUBLIC_GET_ROUTES, pathname)) {
     if (request.method !== 'GET') {
@@ -1586,6 +1781,19 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
           errCode,
           'Unable to load storefront data right now.',
         );
+      }
+
+      // Defense-in-depth: never expose draft visual editor state or version history publicly.
+      if (upstream.data && typeof upstream.data === 'object' && !Array.isArray(upstream.data)) {
+        const dataRec = upstream.data as Record<string, unknown>;
+        if (section === 'settings') {
+          delete dataRec.storefrontDraft;
+          delete dataRec.storefrontVersions;
+        } else if (section === 'all' && dataRec.settings && typeof dataRec.settings === 'object' && !Array.isArray(dataRec.settings)) {
+          const settingsRec = dataRec.settings as Record<string, unknown>;
+          delete settingsRec.storefrontDraft;
+          delete settingsRec.storefrontVersions;
+        }
       }
 
       // Only public, non-authenticated storefront responses may be cached briefly.

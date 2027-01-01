@@ -1,6 +1,8 @@
 import React, {useMemo, useState} from 'react';
 import {
+  Bike,
   ExternalLink,
+  Gift,
   MapPin,
   MessageCircle,
   Package,
@@ -10,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {ProductImage} from './Shared';
+import {isPricePubliclyVisible, PRICE_ON_INQUIRY_AR, PRICE_ON_INQUIRY_EN} from '../utils/productMeta';
 import {buildOfficialWhatsAppUrl, getEffectiveWhatsAppNumber} from '../utils/whatsapp';
 import type {
   ChatAttachment,
@@ -146,9 +149,52 @@ export function ChatAttachmentCard({
             </p>
           )}
 
-          {attachment.price !== null && attachment.price >= 0 && (
-            <p className="text-xs font-extrabold text-[#1D6F8A] tabular-nums">
-              {attachment.price} {currency}
+          {isProduct && attachment.priceVisible === false ? (
+            <p className="text-xs font-bold text-[#8C5B12]">
+              {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+            </p>
+          ) : attachment.price !== null && attachment.price >= 0 ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-xs font-extrabold text-[#1D6F8A] tabular-nums">
+                {attachment.price} {currency}
+              </p>
+              {isProduct && attachment.deliveryEligible && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#267E66] bg-[#E6F4EF] px-1.5 py-0.5 rounded"
+                  title={isRtl ? 'متاح للتوصيل' : 'Delivery eligible'}
+                  aria-label={isRtl ? 'متاح للتوصيل' : 'Delivery eligible'}
+                >
+                  <Bike className="w-3 h-3" />
+                </span>
+              )}
+            </div>
+          ) : (
+            isProduct && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <p className="text-xs font-bold text-[#8C5B12]">
+                  {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                </p>
+                {attachment.deliveryEligible && (
+                  <span
+                    className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#267E66] bg-[#E6F4EF] px-1.5 py-0.5 rounded"
+                    title={isRtl ? 'متاح للتوصيل' : 'Delivery eligible'}
+                    aria-label={isRtl ? 'متاح للتوصيل' : 'Delivery eligible'}
+                  >
+                    <Bike className="w-3 h-3" />
+                  </span>
+                )}
+              </div>
+            )
+          )}
+
+          {attachment.giftPointsEnabled && (attachment.giftPointsValue ?? 0) > 0 && (
+            <p className="inline-flex items-center gap-1 text-[10px] font-bold text-[#1E6652] bg-[#E6F4EF] px-1.5 py-0.5 rounded">
+              <Gift className="w-3 h-3" />
+              <span>
+                {isRtl
+                  ? `نقاط الهدايا: +${attachment.giftPointsValue}`
+                  : `Gift Points: +${attachment.giftPointsValue}`}
+              </span>
             </p>
           )}
         </div>
@@ -444,9 +490,23 @@ export function ChatAttachmentPickerModal({
                     <p className="text-xs font-bold text-[#1E3140] truncate">
                       {isRtl ? prod.nameAr : prod.nameEn || prod.nameAr}
                     </p>
-                    <p className="text-[11px] font-extrabold text-[#1D6F8A] tabular-nums mt-0.5">
-                      {prod.price} {currency}
-                    </p>
+                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                      {isPricePubliclyVisible(prod) ? (
+                        <p className="text-[11px] font-extrabold text-[#1D6F8A] tabular-nums">
+                          {prod.price} {currency}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-bold text-[#8C5B12]">
+                          {isRtl ? PRICE_ON_INQUIRY_AR : PRICE_ON_INQUIRY_EN}
+                        </p>
+                      )}
+                      {prod.deliveryEligible && (
+                        <Bike
+                          className="w-3.5 h-3.5 text-[#267E66]"
+                          aria-label={isRtl ? 'متاح للتوصيل' : 'Delivery eligible'}
+                        />
+                      )}
+                    </div>
                   </div>
                 </button>
               ))

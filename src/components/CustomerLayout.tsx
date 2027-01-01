@@ -16,6 +16,7 @@ import {
 import {usePharmacy} from '../context/PharmacyContext';
 import {buildWhatsAppLink, formatDateTime} from '../utils/format';
 import {getEffectiveWhatsAppNumber} from '../utils/whatsapp';
+import {getVisualElementStyle} from '../utils/visualEditor';
 import {CartDrawer} from './CartDrawer';
 import {FloatingWhatsAppButton} from './FloatingWhatsAppButton';
 import {FlyingCartOverlay, LogoMark} from './Shared';
@@ -34,6 +35,7 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
     favorites,
     settings,
     storefrontConfig,
+    visualPublished,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
@@ -77,6 +79,11 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
     {route: 'account' as const, labelAr: storefrontConfig.navAccountLabelAr || 'حسابي', labelEn: storefrontConfig.navAccountLabelEn || 'Account'},
   ];
 
+  const headerOverride = visualPublished?.elements?.['header-bar'];
+  const brandOverride = visualPublished?.elements?.['header-brand-name'];
+  const cartBtnOverride = visualPublished?.elements?.['header-cart-button'];
+  const effectiveBrandName = brandOverride?.text?.trim() || pharmacyDisplayName;
+
   return (
     <div
       className="theme-transition min-h-screen flex flex-col overflow-x-clip"
@@ -86,11 +93,12 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
         fontFamily: 'var(--sf-font, inherit)',
       }}
     >
-      {/* Configurable Top Navigation & Promotional Strip — strictly above header on homepage */}
-      {customerRoute === 'home' && storefrontConfig.showTopStrip !== false && <TopPromoNavStrip />}
-
-      {/* Compact Sticky Brand Header — Search & Categories sit immediately below on Home/Catalog */}
-      <header className="theme-transition sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E2EBF0]">
+      {/* Compact Sticky Brand Header — Logo & Pharmacy Name at very top */}
+      <header
+        data-visual-id="header-bar"
+        className="theme-transition sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E2EBF0]"
+        style={getVisualElementStyle(headerOverride)}
+      >
         <div
           className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3 md:gap-8"
           style={{height: `${Math.max(52, Math.min(96, storefrontConfig.headerHeightPx || 60))}px`}}
@@ -105,10 +113,14 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
               className="shrink-0"
               heightPx={Math.max(28, Math.min(52, Math.round((storefrontConfig.logoSizePx || 88) * 0.42)))}
               logoUrl={settings.logoUrl}
-              alt={pharmacyDisplayName}
+              alt={effectiveBrandName}
             />
-            <span className="text-[15px] sm:text-[18px] font-extrabold tracking-tight truncate max-w-[190px] sm:max-w-none">
-              {pharmacyDisplayName}
+            <span
+              data-visual-id="header-brand-name"
+              className="text-[15px] sm:text-[18px] font-extrabold tracking-tight truncate max-w-[190px] sm:max-w-none"
+              style={getVisualElementStyle(brandOverride)}
+            >
+              {effectiveBrandName}
             </span>
           </button>
 
@@ -199,14 +211,16 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
             <button
               ref={cartBtnRef}
               type="button"
+              data-visual-id="header-cart-button"
               onClick={() => setCartOpen(true)}
+              style={getVisualElementStyle(cartBtnOverride)}
               className={`btn-press inline-flex items-center gap-1.5 sm:gap-2 h-9 sm:h-10 px-3 sm:px-4 rounded-xl bg-[var(--theme-primary)] hover:bg-[var(--theme-primary-hover)] text-white text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 ${
                 bouncing ? 'animate-cart-bounce' : ''
               }`}
               aria-label="فتح سلة التسوق"
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">{isRtl ? 'السلة' : 'Cart'}</span>
+              <span className="hidden sm:inline">{cartBtnOverride?.text?.trim() || (isRtl ? 'السلة' : 'Cart')}</span>
               <span className="tabular-nums text-[11px] bg-white/20 px-1.5 py-0.5 rounded-md leading-none">
                 {cartCount}
               </span>
@@ -214,6 +228,9 @@ export function CustomerLayout({children}: {children: React.ReactNode}) {
           </div>
         </div>
       </header>
+
+      {/* Promotional Strip placed DIRECTLY UNDER the pharmacy logo & header */}
+      {customerRoute === 'home' && storefrontConfig.showTopStrip !== false && <TopPromoNavStrip />}
 
       {/* Main content */}
       <main

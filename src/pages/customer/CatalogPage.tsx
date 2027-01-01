@@ -1,15 +1,16 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {LayoutGrid, RotateCcw, Search, SlidersHorizontal, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
-import {TargetAudience} from '../../types/pharmacy';
+import {ProductAudienceFilter, TargetAudience} from '../../types/pharmacy';
 import {
-  AUDIENCE_LABELS,
   matchesShoppingMode,
   searchAndRankProducts,
   SUGGESTED_SEARCH_QUERIES,
 } from '../../utils/arabicSearch';
 import {getStockState} from '../../utils/format';
+import {PRODUCT_AUDIENCE_FILTERS, productMatchesAudienceFilter} from '../../utils/productMeta';
 import {resolveProductPrice} from '../../utils/promotionsEngine';
+import {AudienceFilterBar} from '../../components/AudienceFilterBar';
 import {ProductCard} from '../../components/ProductCard';
 import {CategoryImage, SkeletonCard} from '../../components/Shared';
 
@@ -39,6 +40,9 @@ export function CatalogPage() {
   const [onlyOffers, setOnlyOffers] = useState<boolean>(Boolean(catalogIntent.onlyOffers));
   const [onlyInStock, setOnlyInStock] = useState<boolean>(false);
   const [audienceFilter, setAudienceFilter] = useState<'all' | 'mode' | TargetAudience>('all');
+  const [customerAudience, setCustomerAudience] = useState<ProductAudienceFilter | null>(
+    catalogIntent.audienceFilter || null,
+  );
   const [sortBy, setSortBy] = useState<'featured' | 'newest' | 'price-asc' | 'price-desc' | 'name' | 'popular'>(
     catalogIntent.sort || 'featured',
   );
@@ -52,6 +56,9 @@ export function CatalogPage() {
       setSelectedSubcategory(catalogIntent.subcategoryId || 'all');
       setSelectedBrand(catalogIntent.brandId || 'all');
       setOnlyOffers(Boolean(catalogIntent.onlyOffers));
+      if (catalogIntent.audienceFilter !== undefined) {
+        setCustomerAudience(catalogIntent.audienceFilter || null);
+      }
       if (catalogIntent.sort) setSortBy(catalogIntent.sort);
       setVisibleCount(PAGE_SIZE);
       clearCatalogIntent();
@@ -83,6 +90,9 @@ export function CatalogPage() {
     }
 
     const list = baseList.filter((p) => {
+      if (customerAudience && !productMatchesAudienceFilter(p, customerAudience)) {
+        return false;
+      }
       if (audienceFilter === 'mode' && !matchesShoppingMode(p.targetAudience, shoppingMode)) {
         return false;
       }
@@ -141,6 +151,7 @@ export function CatalogPage() {
     categories,
     search,
     audienceFilter,
+    customerAudience,
     shoppingMode,
     selectedCategory,
     selectedSubcategory,
@@ -152,9 +163,20 @@ export function CatalogPage() {
     promotions,
   ]);
 
+  const remainingAfterAudience = useMemo(() => {
+    if (!customerAudience) return [];
+    const matchedIds = new Set(filteredProducts.map((p) => p.id));
+    return products.filter((p) => p.active && !matchedIds.has(p.id));
+  }, [customerAudience, filteredProducts, products]);
+
+  const activeAudienceLabel = customerAudience
+    ? PRODUCT_AUDIENCE_FILTERS.find((f) => f.id === customerAudience)?.[isRtl ? 'labelAr' : 'labelEn'] || ''
+    : '';
+
   const displayedProducts = filteredProducts.slice(0, visibleCount);
   const hasFilters =
     search !== '' ||
+    customerAudience !== null ||
     audienceFilter !== 'all' ||
     selectedCategory !== 'all' ||
     selectedSubcategory !== 'all' ||
@@ -163,6 +185,7 @@ export function CatalogPage() {
     onlyInStock;
 
   const activeFilterCount =
+    (customerAudience !== null ? 1 : 0) +
     (audienceFilter !== 'all' ? 1 : 0) +
     (selectedBrand !== 'all' ? 1 : 0) +
     (onlyOffers ? 1 : 0) +
@@ -170,6 +193,7 @@ export function CatalogPage() {
 
   const resetFilters = () => {
     setSearch('');
+    setCustomerAudience(null);
     setAudienceFilter('all');
     setSelectedCategory('all');
     setSelectedSubcategory('all');
@@ -533,40 +557,18 @@ export function CatalogPage() {
             </div>
           </div>
 
-          {/* Audience Filter & Suggested Arabic Searches */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {(
-                [
-                  {id: 'all', label: isRtl ? 'الكل' : 'All'},
-                  {
-                    id: 'mode',
-                    label: isRtl
-                      ? `حسب وضعي (${shoppingMode === 'women' ? 'النساء' : 'الرجال'})`
-                      : `My Mode (${shoppingMode})`,
-                  },
-                  {id: 'men', label: isRtl ? AUDIENCE_LABELS.men.ar : AUDIENCE_LABELS.men.en},
-                  {id: 'women', label: isRtl ? AUDIENCE_LABELS.women.ar : AUDIENCE_LABELS.women.en},
-                  {id: 'shared', label: isRtl ? AUDIENCE_LABELS.shared.ar : AUDIENCE_LABELS.shared.en},
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    setAudienceFilter(opt.id);
-                    setVisibleCount(PAGE_SIZE);
-                  }}
-                  className={`btn-press px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 ${
-                    audienceFilter === opt.id
-                      ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)]'
-                      : 'bg-white text-[#536878] border-[#E2EBF0] hover:bg-[var(--theme-soft)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          {/* 5 Customer Audience Filters + Suggested Arabic Searches */}
+          <div className="flex flex-col gap-2">
+            <AudienceFilterBar
+              selected={customerAudience}
+              onSelect={(next) => {
+                setCustomerAudience(next);
+                setVisibleCount(PAGE_SIZE);
+              }}
+              matchCount={customerAudience ? filteredProducts.length : undefined}
+              isRtl={isRtl}
+              compact
+            />
 
             <span className="hidden sm:inline text-[#CBD8E1]">|</span>
 
@@ -707,6 +709,30 @@ export function CatalogPage() {
                         : `Load More (${filteredProducts.length - visibleCount})`}
                     </button>
                   </div>
+                )}
+
+                {customerAudience && remainingAfterAudience.length > 0 && (
+                  <section className="mt-10 pt-6 border-t border-[#E2EBF0] space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-base sm:text-lg font-extrabold text-[#354B5C]">
+                        {isRtl
+                          ? `تصفح باقي منتجات المتجر غير المصنفة ضمن «${activeAudienceLabel}» (${remainingAfterAudience.length})`
+                          : `Browse Remaining Products (${remainingAfterAudience.length})`}
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setCustomerAudience(null)}
+                        className="text-xs font-bold text-[var(--theme-primary)] hover:underline whitespace-nowrap"
+                      >
+                        {isRtl ? 'العودة لكل المنتجات' : 'Back to all'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
+                      {remainingAfterAudience.map((p) => (
+                        <ProductCard key={p.id} product={p} compact />
+                      ))}
+                    </div>
+                  </section>
                 )}
               </>
             )}

@@ -93,6 +93,9 @@ export function ChatPage() {
     offers,
     promotions,
     promoCarouselItems,
+    pendingChatAttachment,
+    pendingChatDraftText,
+    clearPendingChatIntent,
     navigateCustomer,
     notify,
   } = usePharmacy();
@@ -154,6 +157,33 @@ export function ChatPage() {
   const lastUnreadRef = useRef<Record<string, number>>({});
   const pollFailuresRef = useRef(0);
   const initStartedRef = useRef(false);
+
+  // Consume navigation intents from Product Details ("اسأل الصيدلي") or Promo Strip ("محادثة الصيدلي")
+  useEffect(() => {
+    if (!pendingChatAttachment && !pendingChatDraftText) return;
+    if (pendingChatAttachment) {
+      if (pendingChatAttachment.type === 'product') {
+        const prod = products.find((p) => p.id === pendingChatAttachment.id);
+        setPendingAttachment({
+          ref: pendingChatAttachment,
+          name: prod ? (isRtl ? prod.nameAr : prod.nameEn || prod.nameAr) : pendingChatAttachment.id,
+          imageUrl: prod?.image || '',
+        });
+      } else {
+        const off = offers.find((o) => o.id === pendingChatAttachment.id);
+        setPendingAttachment({
+          ref: pendingChatAttachment,
+          name: off ? (isRtl ? off.titleAr : off.titleEn || off.titleAr) : pendingChatAttachment.id,
+          imageUrl: off?.image || '',
+        });
+      }
+    }
+    if (pendingChatDraftText) {
+      setDraft(pendingChatDraftText);
+    }
+    setView('thread');
+    clearPendingChatIntent();
+  }, [pendingChatAttachment, pendingChatDraftText, clearPendingChatIntent, products, offers, isRtl]);
 
   const adoptLegacySessionsIfAny = useCallback(
     async (accToken: string): Promise<ChatConversation[]> => {
@@ -1181,7 +1211,7 @@ export function ChatPage() {
                 className="min-h-[34px] px-2.5 rounded-lg bg-[#EFF5F9] hover:bg-[#E1ECF4] text-[#1D6F8A] text-[11px] font-bold inline-flex items-center gap-1"
               >
                 <Package className="w-3.5 h-3.5" />
-                <span>{isRtl ? 'إرفاق منتج' : 'Attach product'}</span>
+                <span>{isRtl ? 'إضافة منتج' : 'Add product'}</span>
               </button>
               <button
                 type="button"

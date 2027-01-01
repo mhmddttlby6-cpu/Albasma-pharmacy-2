@@ -7,6 +7,7 @@ export interface WhatsAppOrderItem {
   unitPrice: number;
   lineTotal?: number;
   promoLabel?: string;
+  priceVisible?: boolean;
 }
 
 /**
@@ -160,7 +161,13 @@ export function buildWhatsAppOrderMessage(payload: WhatsAppOrderPayload): string
   const currency = payload.currencyAr?.trim() || 'د.ل';
 
   // Aggregate duplicate entries safely (by productId if available, otherwise name + unitPrice)
-  const aggregated: Array<{name: string; quantity: number; unitPrice: number; subtotal: number}> = [];
+  const aggregated: Array<{
+    name: string;
+    quantity: number;
+    unitPrice: number;
+    subtotal: number;
+    priceVisible: boolean;
+  }> = [];
   const indexByKey = new Map<string, number>();
 
   for (const rawItem of payload.items || []) {
@@ -169,32 +176,37 @@ export function buildWhatsAppOrderMessage(payload: WhatsAppOrderPayload): string
     const cleanName = String(rawItem.name || '').trim();
     if (!cleanName) continue;
 
-    const unitPrice = roundMoney(Number(rawItem.unitPrice) || 0);
+    const priceVisible = rawItem.priceVisible !== false;
+    const unitPrice = priceVisible ? roundMoney(Number(rawItem.unitPrice) || 0) : 0;
     const key = rawItem.productId
       ? `id:${rawItem.productId}`
-      : `name:${cleanName.toLowerCase()}::${unitPrice}`;
+      : `name:${cleanName.toLowerCase()}::${priceVisible ? unitPrice : 'hidden'}`;
 
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== undefined) {
       const current = aggregated[existingIdx];
       current.quantity += qty;
-      current.subtotal = roundMoney(current.unitPrice * current.quantity);
+      current.priceVisible = current.priceVisible && priceVisible;
+      current.subtotal = current.priceVisible ? roundMoney(current.unitPrice * current.quantity) : 0;
     } else {
-      const computedSubtotal =
-        rawItem.lineTotal !== undefined && Number.isFinite(rawItem.lineTotal)
-          ? roundMoney(rawItem.lineTotal)
-          : roundMoney(unitPrice * qty);
+      const computedSubtotal = !priceVisible
+        ? 0
+        : rawItem.lineTotal !== undefined && Number.isFinite(rawItem.lineTotal)
+        ? roundMoney(rawItem.lineTotal)
+        : roundMoney(unitPrice * qty);
       indexByKey.set(key, aggregated.length);
       aggregated.push({
         name: cleanName,
         quantity: qty,
-        unitPrice: qty > 0 ? roundMoney(computedSubtotal / qty) : unitPrice,
+        unitPrice: priceVisible && qty > 0 ? roundMoney(computedSubtotal / qty) : unitPrice,
         subtotal: computedSubtotal,
+        priceVisible,
       });
     }
   }
 
   let productsTotal = 0;
+  let hasHiddenPrice = false;
   const lines: string[] = [
     `🟢 طلب منتجات – ${pharmacyTitle}`,
     '',
@@ -203,6 +215,14 @@ export function buildWhatsAppOrderMessage(payload: WhatsAppOrderPayload): string
   ];
 
   aggregated.forEach((item, idx) => {
+    if (!item.priceVisible) {
+      hasHiddenPrice = true;
+      lines.push(`${idx + 1}. ${item.name}`);
+      lines.push(`   الكمية: ${formatAmount(item.quantity)}`);
+      lines.push('   السعر: السعر عند الاستفسار');
+      lines.push('');
+      return;
+    }
     productsTotal = roundMoney(productsTotal + item.subtotal);
     lines.push(`${idx + 1}. ${item.name}`);
     lines.push(`   الكمية: ${formatAmount(item.quantity)}`);
@@ -212,7 +232,11 @@ export function buildWhatsAppOrderMessage(payload: WhatsAppOrderPayload): string
   });
 
   lines.push(WHATSAPP_DIVIDER);
-  lines.push(`💰 إجمالي المنتجات: ${formatAmount(productsTotal)} ${currency}`);
+  if (hasHiddenPrice) {
+    lines.push(`💰 إجمالي المنتجات المسعّرة: ${formatAmount(productsTotal)} ${currency} (+ منتجات السعر عند الاستفسار)`);
+  } else {
+    lines.push(`💰 إجمالي المنتجات: ${formatAmount(productsTotal)} ${currency}`);
+  }
 
   return lines.join('\n');
 }
