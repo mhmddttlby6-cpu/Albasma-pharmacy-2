@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bike,
   Check,
+  ExternalLink,
   Gift,
   Heart,
   HelpCircle,
@@ -15,6 +16,7 @@ import {
   ShoppingBag,
   Tag,
   Truck,
+  Video,
   X,
 } from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
@@ -29,6 +31,8 @@ export function ProductDetailPage() {
   const {
     locale,
     products,
+    productMeta,
+    productRelations,
     categories,
     brands,
     promotions,
@@ -70,11 +74,16 @@ export function ProductDetailPage() {
     }
   }, [product?.id, markProductViewed]);
 
+  const meta = product ? productMeta[product.id] : undefined;
+
   const gallery = useMemo(() => {
     if (!product) return [];
-    const list = product.images?.length ? product.images : [product.image];
-    return Array.from(new Set(list));
-  }, [product]);
+    const base = product.images?.length ? product.images : [product.image];
+    const extras = (meta?.extraImages || []).filter(
+      (u) => typeof u === 'string' && (u.startsWith('https://') || (u.startsWith('/') && !u.startsWith('//'))),
+    );
+    return Array.from(new Set([...base, ...extras].filter(Boolean)));
+  }, [product, meta?.extraImages]);
 
   if (!product) {
     return (
@@ -104,10 +113,53 @@ export function ProductDetailPage() {
   const priceVisible = isPricePubliclyVisible(product);
   const showGiftPoints = Boolean(product.giftPointsEnabled && (product.giftPointsValue ?? 0) > 0);
 
-  // Relevant product groupings (no unsupported interchangeability claims!)
+  const safeVideoUrl =
+    meta?.videoUrl && /^https:\/\//i.test(meta.videoUrl.trim()) ? meta.videoUrl.trim() : '';
+
+  const deliveryEnabled = Boolean(
+    meta?.deliveryAvailable !== undefined
+      ? meta.deliveryAvailable
+      : meta?.deliveryEligible !== undefined
+      ? meta.deliveryEligible
+      : product.deliveryEligible,
+  );
+
+  const pharmaRows: Array<{labelAr: string; labelEn: string; value: string}> = [
+    ...(meta?.activeIngredient ? [{labelAr: 'المادة الفعّالة', labelEn: 'Active Ingredient', value: meta.activeIngredient}] : []),
+    ...(meta?.strength ? [{labelAr: 'التركيز', labelEn: 'Strength', value: meta.strength}] : []),
+    ...(meta?.dosageForm ? [{labelAr: 'الشكل الصيدلاني', labelEn: 'Dosage Form', value: meta.dosageForm}] : []),
+    ...(meta?.packageSize ? [{labelAr: 'حجم العبوة', labelEn: 'Package Size', value: meta.packageSize}] : []),
+    ...(meta?.manufacturer ? [{labelAr: 'الشركة المصنعة', labelEn: 'Manufacturer', value: meta.manufacturer}] : []),
+    ...(meta?.countryOfOrigin ? [{labelAr: 'بلد المنشأ', labelEn: 'Country of Origin', value: meta.countryOfOrigin}] : []),
+    ...(meta?.barcode ? [{labelAr: 'الباركود', labelEn: 'Barcode', value: meta.barcode}] : []),
+  ];
+
+  const displayUsage = meta?.usageInstructions || product.usageInfoAr || '';
+  const displayWarnings = meta?.warnings || product.warningsAr || '';
+  const displayStorage = meta?.storageInstructions || product.storageAr || '';
+  const displayDetailedDesc = isRtl
+    ? meta?.detailedDescriptionAr || ''
+    : meta?.detailedDescriptionEn || meta?.detailedDescriptionAr || '';
+
+  // Manual curated relations from ProductRelations sheet (strictly separated from automatic matches)
+  const activeById = new Map(products.filter((p) => p.active && p.id !== product.id).map((p) => [p.id, p]));
+  const getRelatedByType = (relType: 'similar' | 'alternative' | 'complementary') =>
+    productRelations
+      .filter((r) => r.active !== false && r.productId === product.id && r.relationType === relType)
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+      .map((r) => activeById.get(r.relatedProductId))
+      .filter((p): p is typeof product => Boolean(p));
+
+  const manualSimilarProducts = getRelatedByType('similar');
+  const manualAlternativeProducts = getRelatedByType('alternative');
+  const manualComplementaryProducts = getRelatedByType('complementary');
+
+  // Automatic same-category fallback kept clearly labeled and separate from manual alternatives
   const otherActive = products.filter((p) => p.active && p.id !== product.id);
-  const similarProducts = otherActive
+  const manualSimilarIds = new Set(manualSimilarProducts.map((p) => p.id));
+  const autoCategoryProducts = otherActive
     .filter((p) => {
+      if (manualSimilarIds.has(p.id)) return false;
       const sameCat = p.categoryId === product.categoryId;
       const sharedTag = (p.tags || []).some((t) => (product.tags || []).includes(t));
       return sameCat || sharedTag;
@@ -217,6 +269,18 @@ export function ProductDetailPage() {
                   ))}
                 </div>
               )}
+              {safeVideoUrl && (
+                <a
+                  href={safeVideoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-press inline-flex items-center justify-center gap-2 w-full py-2.5 px-3 rounded-xl bg-[#F4F8FB] border border-[#DCE7EE] text-xs font-bold text-[#1D6F8A] hover:bg-[#E8F2F7]"
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  <span>{isRtl ? 'مشاهدة فيديو المنتج' : 'Watch Product Video'}</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              )}
             </div>
 
             {/* Purchase Details */}
@@ -289,12 +353,12 @@ export function ProductDetailPage() {
               )}
 
               {/* Delivery Eligibility & Gift Points indicators */}
-              {(product.deliveryEligible || showGiftPoints) && (
+              {(deliveryEnabled || showGiftPoints) && (
                 <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-bold">
-                  {product.deliveryEligible && (
+                  {deliveryEnabled && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EAF6F2] text-[#1E6652]">
                       <Bike className="w-4 h-4 shrink-0" />
-                      <span>{isRtl ? 'مؤهل لخدمة التوصيل (يُؤكّد التوفر عند الطلب)' : 'Eligible for delivery'}</span>
+                      <span>{isRtl ? 'متاح للتوصيل (يُؤكّد التوفر والرسوم عند مراجعة الطلب)' : 'Delivery available (confirmed upon order review)'}</span>
                     </span>
                   )}
                   {showGiftPoints && (
@@ -483,26 +547,50 @@ export function ProductDetailPage() {
                 )}
               </div>
 
-              {/* Admin-supplied verified notes only */}
-              {(product.usageInfoAr || product.warningsAr || product.storageAr) && (
-                <div className="mt-6 bg-[#F7FAFC] rounded-xl border border-[#EDF3F7] p-4 space-y-2 text-xs text-[#405868]">
-                  {product.usageInfoAr && (
-                    <p>
-                      <strong className="text-[#1E3140]">إرشادات عامة معتمدة: </strong>
-                      {product.usageInfoAr}
+              {/* Admin-supplied verified pharmaceutical & product info only (never fabricated) */}
+              {(displayDetailedDesc || pharmaRows.length > 0 || meta?.prescriptionRequired || displayUsage || displayWarnings || displayStorage) && (
+                <div className="mt-6 bg-[#F7FAFC] rounded-xl border border-[#EDF3F7] p-4 space-y-3 text-xs text-[#405868]">
+                  {meta?.prescriptionRequired && (
+                    <p className="font-bold text-[#9E424F] bg-[#FBEFF1] px-3 py-2 rounded-lg">
+                      {isRtl
+                        ? 'يُصرف هذا المنتج بوصفة طبية — يرجى استشارة الصيدلي المختص قبل الطلب.'
+                        : 'Prescription required — please consult a pharmacist.'}
                     </p>
                   )}
-                  {product.warningsAr && (
-                    <p>
-                      <strong className="text-[#1E3140]">تنبيهات: </strong>
-                      {product.warningsAr}
-                    </p>
+                  {displayDetailedDesc && (
+                    <p className="leading-relaxed whitespace-pre-line">{displayDetailedDesc}</p>
                   )}
-                  {product.storageAr && (
-                    <p>
-                      <strong className="text-[#1E3140]">التخزين: </strong>
-                      {product.storageAr}
-                    </p>
+                  {pharmaRows.length > 0 && (
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 pt-1 border-t border-[#E6EDF2]">
+                      {pharmaRows.map((row) => (
+                        <div key={row.labelEn} className="flex items-baseline justify-between gap-2">
+                          <dt className="text-[#6C808F] font-medium">{isRtl ? row.labelAr : row.labelEn}</dt>
+                          <dd className="text-[#1E3140] font-semibold text-end">{row.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {(displayUsage || displayWarnings || displayStorage) && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#E6EDF2]">
+                      {displayUsage && (
+                        <p>
+                          <strong className="text-[#1E3140]">{isRtl ? 'إرشادات الاستخدام (مسجّلة من الصيدلية): ' : 'Usage instructions: '}</strong>
+                          {displayUsage}
+                        </p>
+                      )}
+                      {displayWarnings && (
+                        <p>
+                          <strong className="text-[#1E3140]">{isRtl ? 'تنبيهات وتحذيرات: ' : 'Warnings: '}</strong>
+                          {displayWarnings}
+                        </p>
+                      )}
+                      {displayStorage && (
+                        <p>
+                          <strong className="text-[#1E3140]">{isRtl ? 'شروط التخزين: ' : 'Storage: '}</strong>
+                          {displayStorage}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -558,14 +646,61 @@ export function ProductDetailPage() {
         </section>
       )}
 
-      {/* Similar Products */}
-      {similarProducts.length > 0 && (
+      {/* Manual Curated Relations — strictly separated by type */}
+      {manualSimilarProducts.length > 0 && (
         <section>
           <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140] mb-3.5">
-            {isRtl ? 'منتجات مشابهة في نفس القسم والوسوم' : 'Similar Products'}
+            {isRtl ? 'منتجات مشابهة' : 'Similar Products'}
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
-            {similarProducts.map((p) => (
+            {manualSimilarProducts.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {manualAlternativeProducts.length > 0 && (
+        <section>
+          <div className="mb-3.5">
+            <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140]">
+              {isRtl ? 'بدائل مقترحة من الصيدلية' : 'Suggested Pharmacy Alternatives'}
+            </h2>
+            <p className="text-xs text-[#6C808F] mt-0.5">
+              {isRtl
+                ? 'محددة يدوياً بواسطة إدارة الصيدلية — يُنصح بمراجعة الصيدلي المختص قبل الاستبدال.'
+                : 'Manually curated by the pharmacy — consult a pharmacist before substituting.'}
+            </p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
+            {manualAlternativeProducts.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {manualComplementaryProducts.length > 0 && (
+        <section>
+          <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140] mb-3.5">
+            {isRtl ? 'منتجات مكمّلة' : 'Complementary Products'}
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
+            {manualComplementaryProducts.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Automatic same-category matches (kept strictly separate from manual alternatives) */}
+      {autoCategoryProducts.length > 0 && (
+        <section>
+          <h2 className="text-base sm:text-xl font-extrabold text-[#1E3140] mb-3.5">
+            {isRtl ? 'منتجات أخرى من نفس القسم' : 'More in This Category'}
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
+            {autoCategoryProducts.map((p) => (
               <ProductCard key={p.id} product={p} />
             ))}
           </div>

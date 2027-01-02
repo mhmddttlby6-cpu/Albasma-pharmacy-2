@@ -17,6 +17,7 @@ import {Category, Subcategory, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {LOCAL_ONLY_CATEGORY_FIELDS} from '../../services/adminApi';
 import {CategoryIcon, CategoryImage, ConfirmModal} from '../../components/Shared';
+import {SubcategoriesSheetPanel} from '../../components/admin/SubcategoriesSheetPanel';
 
 const ICON_OPTIONS = [
   'Pill',
@@ -402,6 +403,9 @@ export function AdminCategories() {
           );
         })}
       </div>
+
+      {/* Independent Subcategories Google Sheet manager */}
+      <SubcategoriesSheetPanel />
 
       {/* Category Edit Modal */}
       {editing && (

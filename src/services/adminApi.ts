@@ -145,6 +145,9 @@ export interface PublicCatalogResponse {
   offers: SheetOfferRow[];
   settings: SheetSettingRow[];
   media?: PublicMediaAsset[];
+  subcategories?: import('../types/pharmacy').SubcategoryRecord[];
+  brands?: SheetBrandRow[];
+  productRelations?: import('../types/pharmacy').ProductRelation[];
 }
 
 export interface AdminSessionResponse {
@@ -1366,6 +1369,28 @@ export function parseProductMetaSetting(rows: SheetSettingRow[]): ProductMetaMap
   if (parsed === null) return {};
   if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const out: ProductMetaMap = {};
+  const strField = (v: unknown, max = 2000): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim();
+    return t ? t.slice(0, max) : undefined;
+  };
+  const strArrayField = (v: unknown, maxItems = 60, maxLen = 120): string[] | undefined => {
+    if (!Array.isArray(v)) return undefined;
+    const items = Array.from(
+      new Set(
+        v
+          .map((item) => (typeof item === 'string' ? item.trim().slice(0, maxLen) : ''))
+          .filter(Boolean),
+      ),
+    ).slice(0, maxItems);
+    return items.length > 0 ? items : undefined;
+  };
+  const numField = (v: unknown): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+
   for (const [id, raw] of Object.entries(parsed as Record<string, unknown>)) {
     const cleanId = id.trim();
     if (!cleanId || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
@@ -1376,13 +1401,65 @@ export function parseProductMetaSetting(rows: SheetSettingRow[]): ProductMetaMap
           .filter((a) => VALID_AUDIENCES.has(a))
       : undefined;
     const ptsNum = Number(obj.giftPointsValue);
-    out[cleanId] = {
+    const deliveryVal =
+      obj.deliveryAvailable !== undefined
+        ? parseBoolFlag(obj.deliveryAvailable, false)
+        : obj.deliveryEligible !== undefined
+        ? parseBoolFlag(obj.deliveryEligible, false)
+        : undefined;
+    const extraImages = Array.isArray(obj.extraImages)
+      ? obj.extraImages
+          .map((u) => (typeof u === 'string' ? u.trim() : ''))
+          .filter((u) => u && isRemoteSafeImageUrl(u))
+          .slice(0, 20)
+      : undefined;
+    const rawVideo = typeof obj.videoUrl === 'string' ? obj.videoUrl.trim() : '';
+    const videoUrl = rawVideo && /^https:\/\//i.test(rawVideo) ? rawVideo.slice(0, 500) : undefined;
+    const previousPrice = numField(obj.previousPrice);
+    const discountPrice = numField(obj.discountPrice);
+
+    const entry: import('../types/pharmacy').ProductMetaEntry = {
       ...(audiences ? { audiences } : {}),
       ...(obj.priceVisible !== undefined ? { priceVisible: parseBoolFlag(obj.priceVisible, true) } : {}),
-      ...(obj.deliveryEligible !== undefined ? { deliveryEligible: parseBoolFlag(obj.deliveryEligible, false) } : {}),
+      ...(deliveryVal !== undefined ? { deliveryEligible: deliveryVal, deliveryAvailable: deliveryVal } : {}),
       ...(obj.giftPointsEnabled !== undefined ? { giftPointsEnabled: parseBoolFlag(obj.giftPointsEnabled, false) } : {}),
       ...(Number.isFinite(ptsNum) && ptsNum >= 0 ? { giftPointsValue: Math.round(ptsNum) } : {}),
+      ...(strField(obj.shortDescriptionAr, 600) ? { shortDescriptionAr: strField(obj.shortDescriptionAr, 600) } : {}),
+      ...(strField(obj.shortDescriptionEn, 600) ? { shortDescriptionEn: strField(obj.shortDescriptionEn, 600) } : {}),
+      ...(strField(obj.detailedDescriptionAr, 4000) ? { detailedDescriptionAr: strField(obj.detailedDescriptionAr, 4000) } : {}),
+      ...(strField(obj.detailedDescriptionEn, 4000) ? { detailedDescriptionEn: strField(obj.detailedDescriptionEn, 4000) } : {}),
+      ...(strField(obj.subcategoryId, 120) ? { subcategoryId: strField(obj.subcategoryId, 120) } : {}),
+      ...(strField(obj.brandId, 120) ? { brandId: strField(obj.brandId, 120) } : {}),
+      ...(strField(obj.barcode, 80) ? { barcode: strField(obj.barcode, 80) } : {}),
+      ...(strField(obj.sku, 80) ? { sku: strField(obj.sku, 80) } : {}),
+      ...(strField(obj.manufacturer, 200) ? { manufacturer: strField(obj.manufacturer, 200) } : {}),
+      ...(strField(obj.countryOfOrigin, 120) ? { countryOfOrigin: strField(obj.countryOfOrigin, 120) } : {}),
+      ...(strField(obj.activeIngredient, 400) ? { activeIngredient: strField(obj.activeIngredient, 400) } : {}),
+      ...(strField(obj.strength, 120) ? { strength: strField(obj.strength, 120) } : {}),
+      ...(strField(obj.dosageForm, 120) ? { dosageForm: strField(obj.dosageForm, 120) } : {}),
+      ...(strField(obj.packageSize, 120) ? { packageSize: strField(obj.packageSize, 120) } : {}),
+      ...(obj.prescriptionRequired !== undefined
+        ? { prescriptionRequired: parseBoolFlag(obj.prescriptionRequired, false) }
+        : {}),
+      ...(strField(obj.storageInstructions, 1000)
+        ? { storageInstructions: strField(obj.storageInstructions, 1000) }
+        : {}),
+      ...(strField(obj.usageInstructions, 1500) ? { usageInstructions: strField(obj.usageInstructions, 1500) } : {}),
+      ...(strField(obj.warnings, 1500) ? { warnings: strField(obj.warnings, 1500) } : {}),
+      ...(strArrayField(obj.searchSynonyms, 60, 120)
+        ? { searchSynonyms: strArrayField(obj.searchSynonyms, 60, 120) }
+        : {}),
+      ...(strArrayField(obj.tags, 40, 80) ? { tags: strArrayField(obj.tags, 40, 80) } : {}),
+      ...(extraImages && extraImages.length > 0 ? { extraImages } : {}),
+      ...(videoUrl ? { videoUrl } : {}),
+      ...(previousPrice !== undefined ? { previousPrice } : {}),
+      ...(discountPrice !== undefined ? { discountPrice } : {}),
+      ...(strField(obj.discountStartDate, 40) ? { discountStartDate: strField(obj.discountStartDate, 40) } : {}),
+      ...(strField(obj.discountEndDate, 40) ? { discountEndDate: strField(obj.discountEndDate, 40) } : {}),
+      ...(obj.featured !== undefined ? { featured: parseBoolFlag(obj.featured, false) } : {}),
+      ...(obj.isNewArrival !== undefined ? { isNewArrival: parseBoolFlag(obj.isNewArrival, false) } : {}),
     };
+    out[cleanId] = entry;
   }
   return out;
 }
@@ -1568,4 +1645,174 @@ export function decideAdminGiftPoints(input: {
     body: input,
   });
 }
+
+// ─── Hierarchical Catalog API: Subcategories, Brands, Relations & Batches ───
+
+export function listAdminSubcategories(): Promise<
+  ApiJsonResponse<import('../types/pharmacy').SubcategoryRecord[]>
+> {
+  return apiRequest('/api/admin/subcategories', { method: 'GET' });
+}
+
+export function createAdminSubcategory(input: {
+  id?: string;
+  name: string;
+  description?: string;
+  categoryId: string;
+  imageUrl?: string;
+  sortOrder?: number;
+  active?: boolean;
+}): Promise<ApiJsonResponse<import('../types/pharmacy').SubcategoryRecord>> {
+  return apiRequest('/api/admin/subcategories', { method: 'POST', body: input });
+}
+
+export function updateAdminSubcategory(
+  id: string,
+  patch: Partial<import('../types/pharmacy').SubcategoryRecord>,
+): Promise<ApiJsonResponse<import('../types/pharmacy').SubcategoryRecord>> {
+  return apiRequest(`/api/admin/subcategories/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: patch,
+  });
+}
+
+export function archiveAdminSubcategory(id: string): Promise<ApiJsonResponse<{ id: string; active: boolean }>> {
+  return apiRequest(`/api/admin/subcategories/${encodeURIComponent(id)}/archive`, {
+    method: 'POST',
+  });
+}
+
+export function reorderAdminSubcategories(
+  items: Array<{ id: string; sortOrder: number }>,
+): Promise<ApiJsonResponse<{ updated: Array<{ id: string; sortOrder: number }> }>> {
+  return apiRequest('/api/admin/subcategories/reorder', {
+    method: 'POST',
+    body: { items },
+  });
+}
+
+export interface SheetBrandRow {
+  id: string;
+  name: string;
+  description: string;
+  logoUrl: string;
+  coverImageUrl: string;
+  active: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function listAdminBrandsSheet(): Promise<ApiJsonResponse<SheetBrandRow[]>> {
+  return apiRequest('/api/admin/brands', { method: 'GET' });
+}
+
+export function createAdminBrandSheet(input: {
+  id?: string;
+  name: string;
+  description?: string;
+  logoUrl?: string;
+  coverImageUrl?: string;
+  sortOrder?: number;
+  active?: boolean;
+}): Promise<ApiJsonResponse<SheetBrandRow>> {
+  return apiRequest('/api/admin/brands', { method: 'POST', body: input });
+}
+
+export function updateAdminBrandSheet(
+  id: string,
+  patch: Partial<SheetBrandRow>,
+): Promise<ApiJsonResponse<SheetBrandRow>> {
+  return apiRequest(`/api/admin/brands/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: patch,
+  });
+}
+
+export function archiveAdminBrandSheet(id: string): Promise<ApiJsonResponse<{ id: string; active: boolean }>> {
+  return apiRequest(`/api/admin/brands/${encodeURIComponent(id)}/archive`, {
+    method: 'POST',
+  });
+}
+
+export function reorderAdminBrandsSheet(
+  items: Array<{ id: string; sortOrder: number }>,
+): Promise<ApiJsonResponse<{ updated: Array<{ id: string; sortOrder: number }> }>> {
+  return apiRequest('/api/admin/brands/reorder', {
+    method: 'POST',
+    body: { items },
+  });
+}
+
+export function listAdminProductRelations(
+  productId?: string,
+): Promise<ApiJsonResponse<import('../types/pharmacy').ProductRelation[]>> {
+  const qs = productId ? `?productId=${encodeURIComponent(productId)}` : '';
+  return apiRequest(`/api/admin/product-relations${qs}`, { method: 'GET' });
+}
+
+export function createAdminProductRelation(input: {
+  productId: string;
+  relatedProductId: string;
+  relationType: import('../types/pharmacy').ProductRelationType;
+  sortOrder?: number;
+}): Promise<ApiJsonResponse<import('../types/pharmacy').ProductRelation>> {
+  return apiRequest('/api/admin/product-relations', { method: 'POST', body: input });
+}
+
+export function deleteAdminProductRelation(
+  id: string,
+): Promise<ApiJsonResponse<import('../types/pharmacy').ProductRelation>> {
+  return apiRequest(`/api/admin/product-relations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function reorderAdminProductRelations(
+  items: Array<{ id: string; sortOrder: number }>,
+): Promise<ApiJsonResponse<{ updated: Array<{ id: string; sortOrder: number }> }>> {
+  return apiRequest('/api/admin/product-relations/reorder', {
+    method: 'POST',
+    body: { items },
+  });
+}
+
+export function listAdminProductBatches(
+  productId?: string,
+): Promise<ApiJsonResponse<import('../types/pharmacy').ProductBatch[]>> {
+  const qs = productId ? `?productId=${encodeURIComponent(productId)}` : '';
+  return apiRequest(`/api/admin/product-batches${qs}`, { method: 'GET' });
+}
+
+export function createAdminProductBatch(input: {
+  productId: string;
+  batchNumber: string;
+  quantity: number;
+  expiryDate?: string;
+  purchaseDate?: string;
+  supplier?: string;
+  costPrice?: number;
+}): Promise<ApiJsonResponse<import('../types/pharmacy').ProductBatch>> {
+  return apiRequest('/api/admin/product-batches', { method: 'POST', body: input });
+}
+
+export function updateAdminProductBatch(
+  id: string,
+  patch: Partial<import('../types/pharmacy').ProductBatch>,
+): Promise<ApiJsonResponse<import('../types/pharmacy').ProductBatch>> {
+  return apiRequest(`/api/admin/product-batches/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: patch,
+  });
+}
+
+export function syncProductStockFromBatches(
+  productId: string,
+): Promise<ApiJsonResponse<{ productId: string; stock: number }>> {
+  return apiRequest('/api/admin/product-batches/sync-stock', {
+    method: 'POST',
+    body: { productId },
+  });
+}
+
 

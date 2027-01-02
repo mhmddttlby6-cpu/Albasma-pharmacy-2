@@ -8,7 +8,9 @@ export function CategoryPage() {
   const {
     locale,
     categories,
+    subcategoriesSheet,
     products,
+    productMeta,
     activeCategoryId,
     navigateCustomer,
   } = usePharmacy();
@@ -22,10 +24,35 @@ export function CategoryPage() {
 
   const [selectedSubId, setSelectedSubId] = useState<string>('all');
 
-  const visibleSubcategories = useMemo(
-    () => (category ? category.subcategories.filter((s) => s.active !== false) : []),
-    [category],
-  );
+  const visibleSubcategories = useMemo(() => {
+    if (!category) return [];
+    const byId = new Map<string, {id: string; nameAr: string; nameEn: string; image?: string; iconName?: string; sortOrder: number}>();
+    category.subcategories
+      .filter((s) => s.active !== false)
+      .forEach((s, idx) => {
+        byId.set(s.id, {
+          id: s.id,
+          nameAr: s.nameAr,
+          nameEn: s.nameEn,
+          image: s.image,
+          iconName: s.iconName,
+          sortOrder: idx + 100,
+        });
+      });
+    subcategoriesSheet
+      .filter((s) => s.categoryId === category.id && s.active !== false)
+      .forEach((s) => {
+        byId.set(s.id, {
+          id: s.id,
+          nameAr: s.name,
+          nameEn: s.name,
+          image: s.imageUrl || byId.get(s.id)?.image,
+          iconName: byId.get(s.id)?.iconName,
+          sortOrder: s.sortOrder ?? 0,
+        });
+      });
+    return Array.from(byId.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+  }, [category, subcategoriesSheet]);
 
   const categoryProducts = useMemo(() => {
     if (!category) return [];
@@ -34,10 +61,16 @@ export function CategoryPage() {
       const inCat =
         p.categoryId === category.id || Boolean(p.extraCategoryIds?.includes(category.id));
       if (!inCat) return false;
-      if (selectedSubId !== 'all' && p.subcategoryId !== selectedSubId) return false;
+      if (
+        selectedSubId !== 'all' &&
+        p.subcategoryId !== selectedSubId &&
+        productMeta[p.id]?.subcategoryId !== selectedSubId
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [category, products, selectedSubId]);
+  }, [category, products, productMeta, selectedSubId]);
 
   if (!category) {
     return (

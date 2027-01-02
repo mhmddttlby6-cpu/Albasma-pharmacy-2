@@ -1,12 +1,14 @@
 import React, {useMemo, useState} from 'react';
-import {ArrowLeft, ArrowRight, Tag} from 'lucide-react';
+import {ArrowLeft, ArrowRight, Search, Tag} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {Brand, Product} from '../../types/pharmacy';
 import {getActivePromotions, resolveProductPrice} from '../../utils/promotionsEngine';
+import {normalizeSearchText} from '../../utils/productSearch';
 import {ProductCard} from '../../components/ProductCard';
 
-function productMatchesBrand(product: Product, brand: Brand): boolean {
+function productMatchesBrand(product: Product, brand: Brand, metaBrandId?: string): boolean {
   if (product.brandId && product.brandId === brand.id) return true;
+  if (metaBrandId && metaBrandId === brand.id) return true;
   const pBrand = (product.brand || '').trim().toLowerCase();
   if (!pBrand) return false;
   const enName = brand.name.trim().toLowerCase();
@@ -15,22 +17,33 @@ function productMatchesBrand(product: Product, brand: Brand): boolean {
 }
 
 export function BrandsPage() {
-  const {locale, brands, categories, products, promotions, activeBrandId, customerRoute, navigateCustomer} =
+  const {locale, brands, categories, products, productMeta, promotions, activeBrandId, customerRoute, navigateCustomer} =
     usePharmacy();
   const isRtl = locale === 'ar';
   const BackArrow = isRtl ? ArrowRight : ArrowLeft;
 
   const [catFilter, setCatFilter] = useState('all');
+  const [brandQuery, setBrandQuery] = useState('');
   const [sortBy, setSortBy] = useState<'popular' | 'price-asc' | 'price-desc' | 'newest'>('popular');
 
-  const activeBrands = useMemo(() => brands.filter((b) => b.active), [brands]);
+  const activeBrands = useMemo(
+    () => brands.filter((b) => b.active).sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)),
+    [brands],
+  );
+  const filteredBrands = useMemo(() => {
+    const q = normalizeSearchText(brandQuery);
+    if (!q) return activeBrands;
+    return activeBrands.filter((b) =>
+      normalizeSearchText(`${b.nameAr} ${b.name} ${b.descriptionAr} ${b.descriptionEn}`).includes(q),
+    );
+  }, [activeBrands, brandQuery]);
   const selectedBrand = customerRoute === 'brand' ? activeBrands.find((b) => b.id === activeBrandId) : null;
 
   const brandProducts = useMemo(() => {
     if (!selectedBrand) return [];
     const list = products.filter((p) => {
       if (!p.active) return false;
-      if (!productMatchesBrand(p, selectedBrand)) return false;
+      if (!productMatchesBrand(p, selectedBrand, productMeta[p.id]?.brandId)) return false;
       if (catFilter !== 'all' && p.categoryId !== catFilter && !p.extraCategoryIds?.includes(catFilter)) {
         return false;
       }
@@ -112,9 +125,9 @@ export function BrandsPage() {
 
         {/* Image-based brand banner header with overlaid brand name */}
         <div className="relative rounded-2xl overflow-hidden border border-[#DCE7EE] bg-gradient-to-br from-[#EAF3F8] to-[#DCEBF2] h-36 sm:h-48">
-          {selectedBrand.logo && (
+          {(selectedBrand.coverImageUrl || selectedBrand.logo) && (
             <img
-              src={selectedBrand.logo}
+              src={selectedBrand.coverImageUrl || selectedBrand.logo}
               alt={displayName}
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -225,18 +238,32 @@ export function BrandsPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140]">
-          {isRtl ? 'العلامات التجارية والشركات' : 'Brands & Manufacturers'}
-        </h1>
-        <p className="text-sm text-[#6C808F] mt-1">
-          {isRtl
-            ? 'اختر علامة تجارية لاستعراض منتجاتها والعروض المرتبطة بها.'
-            : 'Select a brand to browse its products and active promotions.'}
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E3140]">
+            {isRtl ? 'العلامات التجارية والشركات' : 'Brands & Manufacturers'}
+          </h1>
+          <p className="text-sm text-[#6C808F] mt-1">
+            {isRtl
+              ? 'اختر علامة تجارية لاستعراض منتجاتها والعروض المرتبطة بها.'
+              : 'Select a brand to browse its products and active promotions.'}
+          </p>
+        </div>
+        {activeBrands.length > 0 && (
+          <div className="flex items-center bg-white border border-[#DCE7EE] rounded-xl px-3 w-full sm:w-72">
+            <Search className="w-4 h-4 text-[#6C808F] shrink-0" />
+            <input
+              type="search"
+              value={brandQuery}
+              onChange={(e) => setBrandQuery(e.target.value)}
+              placeholder={isRtl ? 'ابحث عن علامة تجارية...' : 'Search brands...'}
+              className="w-full py-2.5 px-2 text-sm bg-transparent focus:outline-none"
+            />
+          </div>
+        )}
       </div>
 
-      {activeBrands.length === 0 ? (
+      {filteredBrands.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#E2EBF0] p-10 text-center space-y-2">
           <h2 className="text-base font-bold text-[#1E3140]">
             {isRtl ? 'لا توجد علامات تجارية مضافة حالياً' : 'No brands added yet'}
@@ -256,8 +283,9 @@ export function BrandsPage() {
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-          {activeBrands.map((brand) => {
+          {filteredBrands.map((brand) => {
             const displayName = isRtl ? brand.nameAr || brand.name : brand.name || brand.nameAr;
+            const img = brand.coverImageUrl || brand.logo;
             return (
               <button
                 key={brand.id}
@@ -266,9 +294,9 @@ export function BrandsPage() {
                 aria-label={displayName}
                 className="btn-press group relative aspect-[16/10] w-full rounded-2xl overflow-hidden border border-[#DCE7EE] bg-gradient-to-br from-[#EAF3F8] to-[#DCEBF2] text-start focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
               >
-                {brand.logo ? (
+                {img ? (
                   <img
-                    src={brand.logo}
+                    src={img}
                     alt={displayName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"

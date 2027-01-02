@@ -26,7 +26,13 @@ export const PRICE_ON_INQUIRY_EN = 'Price on inquiry';
 export function getProductMeta(
   product: Pick<Product, 'id' | 'targetAudience' | 'priceVisible' | 'deliveryEligible' | 'giftPointsEnabled' | 'giftPointsValue' | 'audiences'>,
   productMeta?: ProductMetaMap,
-): Required<ProductMetaEntry> {
+): {
+  audiences: ProductAudienceFilter[];
+  priceVisible: boolean;
+  deliveryEligible: boolean;
+  giftPointsEnabled: boolean;
+  giftPointsValue: number;
+} {
   const entry = productMeta?.[product.id];
   const rawAudiences =
     entry?.audiences !== undefined
@@ -46,7 +52,9 @@ export function getProductMeta(
       : true;
 
   const deliveryEligible =
-    entry?.deliveryEligible !== undefined
+    entry?.deliveryAvailable !== undefined
+      ? Boolean(entry.deliveryAvailable)
+      : entry?.deliveryEligible !== undefined
       ? Boolean(entry.deliveryEligible)
       : product.deliveryEligible !== undefined
       ? Boolean(product.deliveryEligible)

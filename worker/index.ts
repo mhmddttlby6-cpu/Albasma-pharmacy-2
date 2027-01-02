@@ -56,10 +56,15 @@ import {
   validateMediaUploadPayload,
   validateOfferPayload,
   validateOrderStatusUpdate,
+  validateBrandPayload,
+  validateProductBatchPayload,
   validateProductPayload,
+  validateProductRelationPayload,
   validatePublicOrderPayload,
+  validateReorderItemsPayload,
   validateSettingEntry,
   validateStockAdjustment,
+  validateSubcategoryPayload,
   validateWhatsAppOrderPayload,
 } from './validation';
 
@@ -1118,6 +1123,134 @@ async function handleAdminApiRequest(
         },
       }),
     );
+  }
+
+  // 14. Hierarchical Subcategories Management (admin-only writes)
+  if (pathname === '/api/admin/subcategories') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'subcategories', op: 'list' }));
+    }
+    if (method === 'POST') {
+      const payload = validateSubcategoryPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'subcategories', op: 'create', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+  if (pathname === '/api/admin/subcategories/reorder') {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const payload = validateReorderItemsPayload(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'subcategories', op: 'reorder', payload }));
+  }
+  const subcatArchiveMatch = pathname.match(/^\/api\/admin\/subcategories\/([^/]+)\/archive$/);
+  if (subcatArchiveMatch) {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const id = requireSafeId(safeDecodeSegment(subcatArchiveMatch[1]), 'id', 120);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'subcategories', op: 'archive', payload: { id } }));
+  }
+  const subcatIdMatch = pathname.match(/^\/api\/admin\/subcategories\/([^/]+)$/);
+  if (subcatIdMatch) {
+    if (method !== 'PUT' && method !== 'PATCH') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const id = requireSafeId(safeDecodeSegment(subcatIdMatch[1]), 'id', 120);
+    const payload = validateSubcategoryPayload(await parseRequestJsonBody(request), id);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'subcategories', op: 'update', payload }));
+  }
+
+  // 15. Brands Management (admin-only writes)
+  if (pathname === '/api/admin/brands') {
+    if (method === 'GET') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'brands', op: 'list' }));
+    }
+    if (method === 'POST') {
+      const payload = validateBrandPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'brands', op: 'create', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+  if (pathname === '/api/admin/brands/reorder') {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const payload = validateReorderItemsPayload(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'brands', op: 'reorder', payload }));
+  }
+  const brandArchiveMatch = pathname.match(/^\/api\/admin\/brands\/([^/]+)\/archive$/);
+  if (brandArchiveMatch) {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const id = requireSafeId(safeDecodeSegment(brandArchiveMatch[1]), 'id', 120);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'brands', op: 'archive', payload: { id } }));
+  }
+  const brandIdMatch = pathname.match(/^\/api\/admin\/brands\/([^/]+)$/);
+  if (brandIdMatch) {
+    if (method !== 'PUT' && method !== 'PATCH') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const id = requireSafeId(safeDecodeSegment(brandIdMatch[1]), 'id', 120);
+    const payload = validateBrandPayload(await parseRequestJsonBody(request), id);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'brands', op: 'update', payload }));
+  }
+
+  // 16. Product Relations (similar / alternative / complementary)
+  if (pathname === '/api/admin/product-relations') {
+    if (method === 'GET') {
+      const productId = (url.searchParams.get('productId') || '').trim().slice(0, 120);
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'productrelations',
+          op: 'list',
+          payload: productId ? { productId } : {},
+        }),
+      );
+    }
+    if (method === 'POST') {
+      const payload = validateProductRelationPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productrelations', op: 'create', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+  if (pathname === '/api/admin/product-relations/reorder') {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const payload = validateReorderItemsPayload(await parseRequestJsonBody(request));
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productrelations', op: 'reorder', payload }));
+  }
+  const relIdMatch = pathname.match(/^\/api\/admin\/product-relations\/([^/]+)$/);
+  if (relIdMatch) {
+    const id = requireSafeId(safeDecodeSegment(relIdMatch[1]), 'id', 120);
+    if (method === 'PUT' || method === 'PATCH') {
+      const payload = validateProductRelationPayload(await parseRequestJsonBody(request), id);
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productrelations', op: 'update', payload }));
+    }
+    if (method === 'DELETE') {
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productrelations', op: 'delete', payload: { id } }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+
+  // 17. Product Batches & Expiry (STRICTLY Admin-only)
+  if (pathname === '/api/admin/product-batches') {
+    if (method === 'GET') {
+      const productId = (url.searchParams.get('productId') || '').trim().slice(0, 120);
+      return mapAdminUpstreamResponse(
+        await callAppsScriptPost(env, {
+          section: 'productbatches',
+          op: 'list',
+          payload: productId ? { productId } : {},
+        }),
+      );
+    }
+    if (method === 'POST') {
+      const payload = validateProductBatchPayload(await parseRequestJsonBody(request));
+      return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productbatches', op: 'create', payload }));
+    }
+    return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+  }
+  if (pathname === '/api/admin/product-batches/sync-stock') {
+    if (method !== 'POST') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const body = asRecord(await parseRequestJsonBody(request));
+    const productId = requireSafeId(body.productId, 'productId', 120);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productbatches', op: 'syncProductStock', payload: { productId } }));
+  }
+  const batchIdMatch = pathname.match(/^\/api\/admin\/product-batches\/([^/]+)$/);
+  if (batchIdMatch) {
+    if (method !== 'PUT' && method !== 'PATCH') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    const id = requireSafeId(safeDecodeSegment(batchIdMatch[1]), 'id', 120);
+    const payload = validateProductBatchPayload(await parseRequestJsonBody(request), id);
+    return mapAdminUpstreamResponse(await callAppsScriptPost(env, { section: 'productbatches', op: 'update', payload }));
   }
 
   return errorResponse(404, 'NOT_FOUND', 'Admin API endpoint not found.');

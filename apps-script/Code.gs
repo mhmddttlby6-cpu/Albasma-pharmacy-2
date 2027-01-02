@@ -41,6 +41,10 @@ var SHEET_NAMES = {
   CUSTOMERS_STORE: 'CustomersStore',
   ORDER_META_STORE: 'OrderMetaStore',
   GIFT_POINTS_STORE: 'GiftPointsStore',
+  SUBCATEGORIES: 'Subcategories',
+  BRANDS: 'Brands',
+  PRODUCT_RELATIONS: 'ProductRelations',
+  PRODUCT_BATCHES: 'ProductBatches',
 };
 
 /**
@@ -116,6 +120,63 @@ var GIFT_POINTS_STORE_HEADERS = [
   'decidedAt',
   'createdAt',
 ];
+
+/**
+ * Additive catalog management sheets. Created lazily on first authenticated
+ * write; existing sheet names and row-1 headers remain strictly untouched.
+ */
+var SUBCATEGORIES_HEADERS = [
+  'id',
+  'name',
+  'description',
+  'categoryId',
+  'imageUrl',
+  'sortOrder',
+  'active',
+  'createdAt',
+  'updatedAt',
+];
+
+var BRANDS_HEADERS = [
+  'id',
+  'name',
+  'description',
+  'logoUrl',
+  'coverImageUrl',
+  'active',
+  'sortOrder',
+  'createdAt',
+  'updatedAt',
+];
+
+var PRODUCT_RELATIONS_HEADERS = [
+  'id',
+  'productId',
+  'relatedProductId',
+  'relationType',
+  'sortOrder',
+  'active',
+  'createdAt',
+];
+
+var PRODUCT_BATCHES_HEADERS = [
+  'id',
+  'productId',
+  'batchNumber',
+  'quantity',
+  'expiryDate',
+  'purchaseDate',
+  'supplier',
+  'costPrice',
+  'createdAt',
+  'updatedAt',
+];
+
+var VALID_RELATION_TYPES_ = {
+  similar: true,
+  alternative: true,
+  complementary: true,
+};
 
 /**
  * Verified row-1 headers for the 5 existing sheets (exact names and order).
@@ -301,7 +362,14 @@ function doGet(e) {
     }
 
     // Explicitly block non-public sections on GET.
-    if (section === 'orders' || section === 'orderitems' || section === 'inventory' || section === 'system') {
+    if (
+      section === 'orders' ||
+      section === 'orderitems' ||
+      section === 'inventory' ||
+      section === 'system' ||
+      section === 'productbatches' ||
+      section === 'batches'
+    ) {
       return errorResponse('FORBIDDEN', 'This section is not publicly accessible.');
     }
 
@@ -357,6 +425,37 @@ function doGet(e) {
       });
     }
 
+    if (section === 'subcategories') {
+      var publicSubcats = readPublicSubcategories_(ss);
+      return jsonResponse({
+        ok: true,
+        section: 'subcategories',
+        count: publicSubcats.length,
+        data: publicSubcats,
+      });
+    }
+
+    if (section === 'brands') {
+      var publicBrands = readPublicBrands_(ss);
+      return jsonResponse({
+        ok: true,
+        section: 'brands',
+        count: publicBrands.length,
+        data: publicBrands,
+      });
+    }
+
+    if (section === 'productrelations') {
+      var filterProdId = params.productId ? String(params.productId).trim() : '';
+      var publicRels = readPublicProductRelations_(ss, filterProdId);
+      return jsonResponse({
+        ok: true,
+        section: 'productrelations',
+        count: publicRels.length,
+        data: publicRels,
+      });
+    }
+
     if (!section) {
       // Combined public storefront read (no private tabs or settings).
       return jsonResponse({
@@ -368,6 +467,9 @@ function doGet(e) {
           offers: readPublicOffers_(ss),
           settings: readPublicSettings_(ss),
           media: readPublicMedia_(ss),
+          subcategories: readPublicSubcategories_(ss),
+          brands: readPublicBrands_(ss),
+          productRelations: readPublicProductRelations_(ss, ''),
         },
       });
     }
@@ -705,6 +807,152 @@ function doPost(e) {
         });
       }
       return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for media.');
+    }
+
+    // --- Hierarchical Subcategories ---
+    if (section === 'subcategories') {
+      if (op === 'list') {
+        var subcatRows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.SUBCATEGORIES);
+        return jsonResponse({ ok: true, section: 'subcategories', op: 'list', count: subcatRows.length, data: subcatRows });
+      }
+      if (op === 'create') {
+        return withWriteLock_(function () {
+          var createdSub = createSubcategory_(ss, payload);
+          return jsonResponse({ ok: true, section: 'subcategories', op: 'create', data: createdSub });
+        });
+      }
+      if (op === 'update') {
+        return withWriteLock_(function () {
+          var updatedSub = updateSubcategory_(ss, payload);
+          return jsonResponse({ ok: true, section: 'subcategories', op: 'update', data: updatedSub });
+        });
+      }
+      if (op === 'setActive') {
+        return withWriteLock_(function () {
+          var toggledSub = setRecordActive_(ss, SHEET_NAMES.SUBCATEGORIES, payload.id, payload.active, true);
+          return jsonResponse({ ok: true, section: 'subcategories', op: 'setActive', data: toggledSub });
+        });
+      }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archivedSub = setRecordActive_(ss, SHEET_NAMES.SUBCATEGORIES, payload.id, false, true);
+          return jsonResponse({ ok: true, section: 'subcategories', op: 'archive', data: archivedSub });
+        });
+      }
+      if (op === 'reorder') {
+        return withWriteLock_(function () {
+          var reorderedSub = reorderAdditiveRecords_(ss, SHEET_NAMES.SUBCATEGORIES, SUBCATEGORIES_HEADERS, payload.items);
+          return jsonResponse({ ok: true, section: 'subcategories', op: 'reorder', data: reorderedSub });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for subcategories.');
+    }
+
+    // --- Brands ---
+    if (section === 'brands') {
+      if (op === 'list') {
+        var brandRows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.BRANDS);
+        return jsonResponse({ ok: true, section: 'brands', op: 'list', count: brandRows.length, data: brandRows });
+      }
+      if (op === 'create') {
+        return withWriteLock_(function () {
+          var createdBrand = createBrand_(ss, payload);
+          return jsonResponse({ ok: true, section: 'brands', op: 'create', data: createdBrand });
+        });
+      }
+      if (op === 'update') {
+        return withWriteLock_(function () {
+          var updatedBrand = updateBrand_(ss, payload);
+          return jsonResponse({ ok: true, section: 'brands', op: 'update', data: updatedBrand });
+        });
+      }
+      if (op === 'setActive') {
+        return withWriteLock_(function () {
+          var toggledBrand = setRecordActive_(ss, SHEET_NAMES.BRANDS, payload.id, payload.active, true);
+          return jsonResponse({ ok: true, section: 'brands', op: 'setActive', data: toggledBrand });
+        });
+      }
+      if (op === 'archive') {
+        return withWriteLock_(function () {
+          var archivedBrand = setRecordActive_(ss, SHEET_NAMES.BRANDS, payload.id, false, true);
+          return jsonResponse({ ok: true, section: 'brands', op: 'archive', data: archivedBrand });
+        });
+      }
+      if (op === 'reorder') {
+        return withWriteLock_(function () {
+          var reorderedBrand = reorderAdditiveRecords_(ss, SHEET_NAMES.BRANDS, BRANDS_HEADERS, payload.items);
+          return jsonResponse({ ok: true, section: 'brands', op: 'reorder', data: reorderedBrand });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for brands.');
+    }
+
+    // --- Product Relations (similar / alternative / complementary) ---
+    if (section === 'productrelations') {
+      if (op === 'list') {
+        var relRows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.PRODUCT_RELATIONS);
+        var relProdFilter = payload && payload.productId ? String(payload.productId).trim() : '';
+        if (relProdFilter) {
+          relRows = relRows.filter(function (r) { return String(r.productId || '').trim() === relProdFilter; });
+        }
+        return jsonResponse({ ok: true, section: 'productrelations', op: 'list', count: relRows.length, data: relRows });
+      }
+      if (op === 'create') {
+        return withWriteLock_(function () {
+          var createdRel = createProductRelation_(ss, payload);
+          return jsonResponse({ ok: true, section: 'productrelations', op: 'create', data: createdRel });
+        });
+      }
+      if (op === 'update') {
+        return withWriteLock_(function () {
+          var updatedRel = updateProductRelation_(ss, payload);
+          return jsonResponse({ ok: true, section: 'productrelations', op: 'update', data: updatedRel });
+        });
+      }
+      if (op === 'delete') {
+        return withWriteLock_(function () {
+          var removedRel = deactivateProductRelation_(ss, payload.id);
+          return jsonResponse({ ok: true, section: 'productrelations', op: 'delete', data: removedRel });
+        });
+      }
+      if (op === 'reorder') {
+        return withWriteLock_(function () {
+          var reorderedRel = reorderAdditiveRecords_(ss, SHEET_NAMES.PRODUCT_RELATIONS, PRODUCT_RELATIONS_HEADERS, payload.items);
+          return jsonResponse({ ok: true, section: 'productrelations', op: 'reorder', data: reorderedRel });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for productrelations.');
+    }
+
+    // --- Product Batches & Expiry (Admin-only, never exposed on GET) ---
+    if (section === 'productbatches') {
+      if (op === 'list') {
+        var batchRows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.PRODUCT_BATCHES);
+        var batchProdFilter = payload && payload.productId ? String(payload.productId).trim() : '';
+        if (batchProdFilter) {
+          batchRows = batchRows.filter(function (r) { return String(r.productId || '').trim() === batchProdFilter; });
+        }
+        return jsonResponse({ ok: true, section: 'productbatches', op: 'list', count: batchRows.length, data: batchRows });
+      }
+      if (op === 'create') {
+        return withWriteLock_(function () {
+          var createdBatch = createProductBatch_(ss, payload);
+          return jsonResponse({ ok: true, section: 'productbatches', op: 'create', data: createdBatch });
+        });
+      }
+      if (op === 'update') {
+        return withWriteLock_(function () {
+          var updatedBatch = updateProductBatch_(ss, payload);
+          return jsonResponse({ ok: true, section: 'productbatches', op: 'update', data: updatedBatch });
+        });
+      }
+      if (op === 'syncProductStock') {
+        return withWriteLock_(function () {
+          var syncedStock = syncProductStockFromBatches_(ss, payload);
+          return jsonResponse({ ok: true, section: 'productbatches', op: 'syncProductStock', data: syncedStock });
+        });
+      }
+      return errorResponse('UNSUPPORTED_OP', 'Unsupported operation for productbatches.');
     }
 
     // --- Persistent Customer–Pharmacist Chat (ConversationsStore & MessagesStore) ---
@@ -5087,6 +5335,403 @@ function adminGetCustomerProfile_(ss, payload) {
     giftPoints: giftPoints,
   };
 }
+
+/* ============================================================================
+ * Additive Catalog Management Helpers (Subcategories, Brands, Relations, Batches)
+ * ========================================================================== */
+
+function readAllAdditiveSheetRows_(ss, sheetName) {
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheetToObjects(sheet);
+}
+
+function readPublicSubcategories_(ss) {
+  var rows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.SUBCATEGORIES);
+  return rows
+    .filter(function (r) { return isActiveFlag_(r.active); })
+    .map(function (r) { return pickColumns_(r, SUBCATEGORIES_HEADERS); })
+    .sort(function (a, b) { return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0); });
+}
+
+function readPublicBrands_(ss) {
+  var rows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.BRANDS);
+  return rows
+    .filter(function (r) { return isActiveFlag_(r.active); })
+    .map(function (r) { return pickColumns_(r, BRANDS_HEADERS); })
+    .sort(function (a, b) { return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0); });
+}
+
+function readPublicProductRelations_(ss, filterProductId) {
+  var rows = readAllAdditiveSheetRows_(ss, SHEET_NAMES.PRODUCT_RELATIONS);
+  return rows
+    .filter(function (r) {
+      if (!isActiveFlag_(r.active)) return false;
+      if (filterProductId && String(r.productId || '').trim() !== filterProductId) return false;
+      return true;
+    })
+    .map(function (r) { return pickColumns_(r, PRODUCT_RELATIONS_HEADERS); })
+    .sort(function (a, b) { return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0); });
+}
+
+function recordExistsById_(ss, sheetName, id) {
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() < 2) return false;
+  var rows = sheetToObjects(sheet);
+  var target = String(id || '').trim();
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].id || '').trim() === target) return true;
+  }
+  return false;
+}
+
+function sanitizeSafeSheetUrl_(raw) {
+  var s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!s) return '';
+  if (s.indexOf('https://') === 0 || (s.charAt(0) === '/' && s.charAt(1) !== '/')) {
+    return s;
+  }
+  throw makeAppError_('VALIDATION_ERROR', 'URL must start with https:// or /.');
+}
+
+function reorderAdditiveRecords_(ss, sheetName, headers, items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'items array is required.');
+  }
+  var sheet = getOrCreateAdditiveSheet_(ss, sheetName, headers);
+  var info = getSheetHeaders_(sheet);
+  if (info.indexByName.id === undefined || info.indexByName.sortOrder === undefined) {
+    throw makeAppError_('SCHEMA_ERROR', sheetName + ' is missing id or sortOrder columns.');
+  }
+  var rowById = {};
+  var lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    var values = sheet.getRange(2, 1, lastRow - 1, info.headers.length).getValues();
+    for (var i = 0; i < values.length; i++) {
+      var id = String(values[i][info.indexByName.id] || '').trim();
+      if (id) rowById[id] = i + 2;
+    }
+  }
+  var updated = [];
+  var nowIso = new Date().toISOString();
+  for (var j = 0; j < items.length; j++) {
+    var it = items[j];
+    if (!it || typeof it !== 'object') continue;
+    var recId = requireSafeIdentifier_(it.id, 'id', 120);
+    var orderNum = toSafeInt_(it.sortOrder);
+    if (orderNum === null || orderNum < 0) continue;
+    var rowNum = rowById[recId];
+    if (!rowNum) continue;
+    sheet.getRange(rowNum, info.indexByName.sortOrder + 1).setValue(orderNum);
+    if (info.indexByName.updatedAt !== undefined) {
+      sheet.getRange(rowNum, info.indexByName.updatedAt + 1).setValue(nowIso);
+    }
+    updated.push({ id: recId, sortOrder: orderNum });
+  }
+  return { updated: updated };
+}
+
+function appendObjectToAdditiveSheet_(sheet, headers, obj) {
+  var info = getSheetHeaders_(sheet);
+  var rowArr = new Array(info.headers.length);
+  for (var i = 0; i < rowArr.length; i++) rowArr[i] = '';
+  for (var k = 0; k < headers.length; k++) {
+    var h = headers[k];
+    if (info.indexByName[h] !== undefined && Object.prototype.hasOwnProperty.call(obj, h)) {
+      rowArr[info.indexByName[h]] = obj[h];
+    }
+  }
+  sheet.appendRow(rowArr);
+  return obj;
+}
+
+function updateRowInAdditiveSheet_(sheet, targetId, patch) {
+  var info = getSheetHeaders_(sheet);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+  var values = sheet.getRange(2, 1, lastRow - 1, info.headers.length).getValues();
+  var foundIdx = -1;
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][info.indexByName.id] || '').trim() === targetId) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx === -1) return null;
+  var rowValues = values[foundIdx].slice();
+  var keys = Object.keys(patch);
+  for (var k = 0; k < keys.length; k++) {
+    var key = keys[k];
+    if (info.indexByName[key] !== undefined && patch[key] !== undefined) {
+      rowValues[info.indexByName[key]] = patch[key];
+    }
+  }
+  sheet.getRange(foundIdx + 2, 1, 1, info.headers.length).setValues([rowValues]);
+  var out = {};
+  for (var h = 0; h < info.headers.length; h++) {
+    var col = info.headers[h];
+    if (col) out[col] = normalizeCellOutput_(rowValues[h]);
+  }
+  return out;
+}
+
+function createSubcategory_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id || ('sub-' + Utilities.getUuid().slice(0, 12)), 'id', 120);
+  var name = sanitizeFormulaText_(String(payload.name || '').trim().slice(0, 140));
+  if (!name) throw makeAppError_('VALIDATION_ERROR', 'Subcategory name is required.');
+  var categoryId = requireSafeIdentifier_(payload.categoryId, 'categoryId', 120);
+  if (!recordExistsById_(ss, SHEET_NAMES.CATEGORIES, categoryId)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Parent category does not exist.');
+  }
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.SUBCATEGORIES, SUBCATEGORIES_HEADERS);
+  if (recordExistsById_(ss, SHEET_NAMES.SUBCATEGORIES, id)) {
+    throw makeAppError_('CONFLICT', 'Subcategory id already exists.');
+  }
+  var nowIso = new Date().toISOString();
+  var rec = {
+    id: id,
+    name: name,
+    description: sanitizeFormulaText_(String(payload.description || '').trim().slice(0, 500)),
+    categoryId: categoryId,
+    imageUrl: sanitizeSafeSheetUrl_(payload.imageUrl),
+    sortOrder: Math.max(0, toSafeInt_(payload.sortOrder) || 0),
+    active: payload.active === undefined ? true : Boolean(payload.active),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  return appendObjectToAdditiveSheet_(sheet, SUBCATEGORIES_HEADERS, rec);
+}
+
+function updateSubcategory_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.SUBCATEGORIES, SUBCATEGORIES_HEADERS);
+  var patch = { updatedAt: new Date().toISOString() };
+  if (payload.name !== undefined) {
+    var cleanName = sanitizeFormulaText_(String(payload.name || '').trim().slice(0, 140));
+    if (!cleanName) throw makeAppError_('VALIDATION_ERROR', 'Subcategory name cannot be empty.');
+    patch.name = cleanName;
+  }
+  if (payload.description !== undefined) {
+    patch.description = sanitizeFormulaText_(String(payload.description || '').trim().slice(0, 500));
+  }
+  if (payload.categoryId !== undefined) {
+    var catId = requireSafeIdentifier_(payload.categoryId, 'categoryId', 120);
+    if (!recordExistsById_(ss, SHEET_NAMES.CATEGORIES, catId)) {
+      throw makeAppError_('VALIDATION_ERROR', 'Parent category does not exist.');
+    }
+    patch.categoryId = catId;
+  }
+  if (payload.imageUrl !== undefined) patch.imageUrl = sanitizeSafeSheetUrl_(payload.imageUrl);
+  if (payload.sortOrder !== undefined) patch.sortOrder = Math.max(0, toSafeInt_(payload.sortOrder) || 0);
+  if (payload.active !== undefined) patch.active = Boolean(payload.active);
+  var updated = updateRowInAdditiveSheet_(sheet, id, patch);
+  if (!updated) throw makeAppError_('NOT_FOUND', 'Subcategory not found.');
+  return updated;
+}
+
+function createBrand_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id || ('brand-' + Utilities.getUuid().slice(0, 12)), 'id', 120);
+  var name = sanitizeFormulaText_(String(payload.name || '').trim().slice(0, 140));
+  if (!name) throw makeAppError_('VALIDATION_ERROR', 'Brand name is required.');
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.BRANDS, BRANDS_HEADERS);
+  if (recordExistsById_(ss, SHEET_NAMES.BRANDS, id)) {
+    throw makeAppError_('CONFLICT', 'Brand id already exists.');
+  }
+  var nowIso = new Date().toISOString();
+  var rec = {
+    id: id,
+    name: name,
+    description: sanitizeFormulaText_(String(payload.description || '').trim().slice(0, 600)),
+    logoUrl: sanitizeSafeSheetUrl_(payload.logoUrl),
+    coverImageUrl: sanitizeSafeSheetUrl_(payload.coverImageUrl),
+    active: payload.active === undefined ? true : Boolean(payload.active),
+    sortOrder: Math.max(0, toSafeInt_(payload.sortOrder) || 0),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  return appendObjectToAdditiveSheet_(sheet, BRANDS_HEADERS, rec);
+}
+
+function updateBrand_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.BRANDS, BRANDS_HEADERS);
+  var patch = { updatedAt: new Date().toISOString() };
+  if (payload.name !== undefined) {
+    var cleanName = sanitizeFormulaText_(String(payload.name || '').trim().slice(0, 140));
+    if (!cleanName) throw makeAppError_('VALIDATION_ERROR', 'Brand name cannot be empty.');
+    patch.name = cleanName;
+  }
+  if (payload.description !== undefined) {
+    patch.description = sanitizeFormulaText_(String(payload.description || '').trim().slice(0, 600));
+  }
+  if (payload.logoUrl !== undefined) patch.logoUrl = sanitizeSafeSheetUrl_(payload.logoUrl);
+  if (payload.coverImageUrl !== undefined) patch.coverImageUrl = sanitizeSafeSheetUrl_(payload.coverImageUrl);
+  if (payload.active !== undefined) patch.active = Boolean(payload.active);
+  if (payload.sortOrder !== undefined) patch.sortOrder = Math.max(0, toSafeInt_(payload.sortOrder) || 0);
+  var updated = updateRowInAdditiveSheet_(sheet, id, patch);
+  if (!updated) throw makeAppError_('NOT_FOUND', 'Brand not found.');
+  return updated;
+}
+
+function createProductRelation_(ss, payload) {
+  var productId = requireSafeIdentifier_(payload.productId, 'productId', 120);
+  var relatedProductId = requireSafeIdentifier_(payload.relatedProductId, 'relatedProductId', 120);
+  if (productId === relatedProductId) {
+    throw makeAppError_('VALIDATION_ERROR', 'A product cannot be related to itself.');
+  }
+  var relationType = String(payload.relationType || '').trim().toLowerCase();
+  if (!VALID_RELATION_TYPES_[relationType]) {
+    throw makeAppError_('VALIDATION_ERROR', 'Invalid relationType. Use similar, alternative, or complementary.');
+  }
+  if (!recordExistsById_(ss, SHEET_NAMES.PRODUCTS, productId)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Source product does not exist.');
+  }
+  if (!recordExistsById_(ss, SHEET_NAMES.PRODUCTS, relatedProductId)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Related product does not exist.');
+  }
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.PRODUCT_RELATIONS, PRODUCT_RELATIONS_HEADERS);
+  var existing = readAllAdditiveSheetRows_(ss, SHEET_NAMES.PRODUCT_RELATIONS);
+  for (var i = 0; i < existing.length; i++) {
+    var r = existing[i];
+    if (
+      isActiveFlag_(r.active) &&
+      String(r.productId || '').trim() === productId &&
+      String(r.relatedProductId || '').trim() === relatedProductId &&
+      String(r.relationType || '').trim().toLowerCase() === relationType
+    ) {
+      throw makeAppError_('CONFLICT', 'This product relation already exists.');
+    }
+  }
+  var id = requireSafeIdentifier_(payload.id || ('rel-' + Utilities.getUuid().slice(0, 12)), 'id', 120);
+  var rec = {
+    id: id,
+    productId: productId,
+    relatedProductId: relatedProductId,
+    relationType: relationType,
+    sortOrder: Math.max(0, toSafeInt_(payload.sortOrder) || 0),
+    active: true,
+    createdAt: new Date().toISOString(),
+  };
+  return appendObjectToAdditiveSheet_(sheet, PRODUCT_RELATIONS_HEADERS, rec);
+}
+
+function updateProductRelation_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.PRODUCT_RELATIONS, PRODUCT_RELATIONS_HEADERS);
+  var patch = {};
+  if (payload.relationType !== undefined) {
+    var rt = String(payload.relationType || '').trim().toLowerCase();
+    if (!VALID_RELATION_TYPES_[rt]) {
+      throw makeAppError_('VALIDATION_ERROR', 'Invalid relationType.');
+    }
+    patch.relationType = rt;
+  }
+  if (payload.sortOrder !== undefined) patch.sortOrder = Math.max(0, toSafeInt_(payload.sortOrder) || 0);
+  if (payload.active !== undefined) patch.active = Boolean(payload.active);
+  var updated = updateRowInAdditiveSheet_(sheet, id, patch);
+  if (!updated) throw makeAppError_('NOT_FOUND', 'Product relation not found.');
+  return updated;
+}
+
+function deactivateProductRelation_(ss, rawId) {
+  var id = requireSafeIdentifier_(rawId, 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.PRODUCT_RELATIONS, PRODUCT_RELATIONS_HEADERS);
+  var updated = updateRowInAdditiveSheet_(sheet, id, { active: false });
+  if (!updated) throw makeAppError_('NOT_FOUND', 'Product relation not found.');
+  return updated;
+}
+
+function createProductBatch_(ss, payload) {
+  var productId = requireSafeIdentifier_(payload.productId, 'productId', 120);
+  if (!recordExistsById_(ss, SHEET_NAMES.PRODUCTS, productId)) {
+    throw makeAppError_('VALIDATION_ERROR', 'Product does not exist.');
+  }
+  var batchNumber = sanitizeFormulaText_(String(payload.batchNumber || '').trim().slice(0, 80));
+  if (!batchNumber) throw makeAppError_('VALIDATION_ERROR', 'batchNumber is required.');
+  var qty = toSafeInt_(payload.quantity);
+  if (qty === null || qty < 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'quantity must be a non-negative integer.');
+  }
+  var costRaw = payload.costPrice !== undefined && payload.costPrice !== '' && payload.costPrice !== null ? Number(payload.costPrice) : 0;
+  if (!isFinite(costRaw) || costRaw < 0) {
+    throw makeAppError_('VALIDATION_ERROR', 'costPrice must be a non-negative number.');
+  }
+  var id = requireSafeIdentifier_(payload.id || ('bat-' + Utilities.getUuid().slice(0, 12)), 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.PRODUCT_BATCHES, PRODUCT_BATCHES_HEADERS);
+  var nowIso = new Date().toISOString();
+  var rec = {
+    id: id,
+    productId: productId,
+    batchNumber: batchNumber,
+    quantity: qty,
+    expiryDate: sanitizeFormulaText_(String(payload.expiryDate || '').trim().slice(0, 30)),
+    purchaseDate: sanitizeFormulaText_(String(payload.purchaseDate || '').trim().slice(0, 30)),
+    supplier: sanitizeFormulaText_(String(payload.supplier || '').trim().slice(0, 140)),
+    costPrice: Math.round(costRaw * 100) / 100,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  return appendObjectToAdditiveSheet_(sheet, PRODUCT_BATCHES_HEADERS, rec);
+}
+
+function updateProductBatch_(ss, payload) {
+  var id = requireSafeIdentifier_(payload.id, 'id', 120);
+  var sheet = getOrCreateAdditiveSheet_(ss, SHEET_NAMES.PRODUCT_BATCHES, PRODUCT_BATCHES_HEADERS);
+  var patch = { updatedAt: new Date().toISOString() };
+  if (payload.batchNumber !== undefined) {
+    var bn = sanitizeFormulaText_(String(payload.batchNumber || '').trim().slice(0, 80));
+    if (!bn) throw makeAppError_('VALIDATION_ERROR', 'batchNumber cannot be empty.');
+    patch.batchNumber = bn;
+  }
+  if (payload.quantity !== undefined) {
+    var qty = toSafeInt_(payload.quantity);
+    if (qty === null || qty < 0) throw makeAppError_('VALIDATION_ERROR', 'quantity must be a non-negative integer.');
+    patch.quantity = qty;
+  }
+  if (payload.expiryDate !== undefined) patch.expiryDate = sanitizeFormulaText_(String(payload.expiryDate || '').trim().slice(0, 30));
+  if (payload.purchaseDate !== undefined) patch.purchaseDate = sanitizeFormulaText_(String(payload.purchaseDate || '').trim().slice(0, 30));
+  if (payload.supplier !== undefined) patch.supplier = sanitizeFormulaText_(String(payload.supplier || '').trim().slice(0, 140));
+  if (payload.costPrice !== undefined && payload.costPrice !== '' && payload.costPrice !== null) {
+    var cp = Number(payload.costPrice);
+    if (!isFinite(cp) || cp < 0) throw makeAppError_('VALIDATION_ERROR', 'costPrice must be non-negative.');
+    patch.costPrice = Math.round(cp * 100) / 100;
+  }
+  var updated = updateRowInAdditiveSheet_(sheet, id, patch);
+  if (!updated) throw makeAppError_('NOT_FOUND', 'Batch record not found.');
+  return updated;
+}
+
+function syncProductStockFromBatches_(ss, payload) {
+  var productId = requireSafeIdentifier_(payload.productId, 'productId', 120);
+  if (!recordExistsById_(ss, SHEET_NAMES.PRODUCTS, productId)) {
+    throw makeAppError_('NOT_FOUND', 'Product does not exist.');
+  }
+  var batches = readAllAdditiveSheetRows_(ss, SHEET_NAMES.PRODUCT_BATCHES);
+  var todayStr = new Date().toISOString().slice(0, 10);
+  var totalNonExpired = 0;
+  for (var i = 0; i < batches.length; i++) {
+    if (String(batches[i].productId || '').trim() !== productId) continue;
+    var exp = String(batches[i].expiryDate || '').trim().slice(0, 10);
+    if (exp && exp < todayStr) continue;
+    var q = toSafeInt_(batches[i].quantity);
+    if (q !== null && q > 0) totalNonExpired += q;
+  }
+  var prodSheet = requireSheet_(ss, SHEET_NAMES.PRODUCTS);
+  var info = getSheetHeaders_(prodSheet);
+  var lastRow = prodSheet.getLastRow();
+  var values = prodSheet.getRange(2, 1, lastRow - 1, info.headers.length).getValues();
+  for (var r = 0; r < values.length; r++) {
+    if (String(values[r][info.indexByName.id] || '').trim() === productId) {
+      prodSheet.getRange(r + 2, info.indexByName.stock + 1).setValue(totalNonExpired);
+      if (info.indexByName.updatedAt !== undefined) {
+        prodSheet.getRange(r + 2, info.indexByName.updatedAt + 1).setValue(new Date().toISOString());
+      }
+      return { productId: productId, stock: totalNonExpired };
+    }
+  }
+  throw makeAppError_('NOT_FOUND', 'Product row not found.');
+}
+
 
 
 

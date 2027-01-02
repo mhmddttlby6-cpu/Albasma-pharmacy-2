@@ -1689,6 +1689,79 @@ export function validateProductMetaSetting(value: unknown): string {
     if (entry.giftPointsValue !== undefined && entry.giftPointsValue !== null && entry.giftPointsValue !== '') {
       clean.giftPointsValue = clampInt(entry.giftPointsValue, `productMeta.${id}.giftPointsValue`, 0, 100000, 0);
     }
+    if (entry.deliveryAvailable !== undefined) {
+      const da = requireStrictBoolean(entry.deliveryAvailable, `productMeta.${id}.deliveryAvailable`);
+      clean.deliveryEligible = da;
+      clean.deliveryAvailable = da;
+    }
+    // Extended basic & pharmaceutical metadata (admin-entered only, never fabricated)
+    const strFields: Array<[string, number]> = [
+      ['shortDescriptionAr', 300],
+      ['shortDescriptionEn', 300],
+      ['detailedDescriptionAr', 2500],
+      ['detailedDescriptionEn', 2500],
+      ['subcategoryId', 120],
+      ['brandId', 120],
+      ['barcode', 80],
+      ['sku', 80],
+      ['manufacturer', 160],
+      ['countryOfOrigin', 100],
+      ['activeIngredient', 300],
+      ['strength', 120],
+      ['dosageForm', 120],
+      ['packageSize', 120],
+      ['storageInstructions', 600],
+      ['usageInstructions', 1200],
+      ['warnings', 1200],
+      ['discountStartDate', 30],
+      ['discountEndDate', 30],
+    ];
+    for (const [k, maxLen] of strFields) {
+      if (entry[k] !== undefined && entry[k] !== null) {
+        const val = optionalText(entry[k], `productMeta.${id}.${k}`, maxLen);
+        if (val !== undefined) clean[k] = val;
+      }
+    }
+    if (entry.prescriptionRequired !== undefined) {
+      clean.prescriptionRequired = requireStrictBoolean(entry.prescriptionRequired, `productMeta.${id}.prescriptionRequired`);
+    }
+    if (entry.featured !== undefined) {
+      clean.featured = requireStrictBoolean(entry.featured, `productMeta.${id}.featured`);
+    }
+    if (entry.isNewArrival !== undefined) {
+      clean.isNewArrival = requireStrictBoolean(entry.isNewArrival, `productMeta.${id}.isNewArrival`);
+    }
+    if (entry.previousPrice !== undefined && entry.previousPrice !== null && entry.previousPrice !== '') {
+      const pp = parseFiniteNumber(entry.previousPrice, `productMeta.${id}.previousPrice`);
+      if (pp < 0) throw new ValidationError(`productMeta.${id}.previousPrice`, 'السعر السابق يجب أن يكون صفراً أو أكبر.');
+      clean.previousPrice = Math.round(pp * 100) / 100;
+    }
+    if (entry.discountPrice !== undefined && entry.discountPrice !== null && entry.discountPrice !== '') {
+      const dp = parseFiniteNumber(entry.discountPrice, `productMeta.${id}.discountPrice`);
+      if (dp < 0) throw new ValidationError(`productMeta.${id}.discountPrice`, 'سعر الخصم يجب أن يكون صفراً أو أكبر.');
+      clean.discountPrice = Math.round(dp * 100) / 100;
+    }
+    if (Array.isArray(entry.searchSynonyms)) {
+      clean.searchSynonyms = entry.searchSynonyms
+        .slice(0, 40)
+        .map((s) => String(s || '').trim().slice(0, 80))
+        .filter(Boolean);
+    }
+    if (Array.isArray(entry.tags)) {
+      clean.tags = entry.tags
+        .slice(0, 30)
+        .map((s) => String(s || '').trim().slice(0, 60))
+        .filter(Boolean);
+    }
+    if (Array.isArray(entry.extraImages)) {
+      clean.extraImages = entry.extraImages
+        .slice(0, 12)
+        .map((u, idx) => rejectDataUrlImage(u, `productMeta.${id}.extraImages[${idx}]`))
+        .filter(Boolean);
+    }
+    if (entry.videoUrl !== undefined && entry.videoUrl !== null && String(entry.videoUrl).trim() !== '') {
+      clean.videoUrl = rejectDataUrlImage(entry.videoUrl, `productMeta.${id}.videoUrl`);
+    }
     out[id] = clean;
   }
   const serialized = JSON.stringify(out);
@@ -2049,3 +2122,127 @@ export function validateGiftPointDecision(input: unknown): {
   const notes = optionalText(obj.notes, 'notes', 500) || '';
   return { orderId, sourceType: rawType, sourceId, approvalStatus: rawDecision, notes };
 }
+
+// ─── Hierarchical Catalog Validators (Subcategories, Brands, Relations, Batches) ───
+
+const ALLOWED_RELATION_TYPES = new Set(['similar', 'alternative', 'complementary']);
+
+export function validateReorderItemsPayload(input: unknown): {
+  items: Array<{ id: string; sortOrder: number }>;
+} {
+  const obj = asRecord(input);
+  if (!Array.isArray(obj.items) || obj.items.length === 0) {
+    throw new ValidationError('items', 'يجب تمرير قائمة العناصر لإعادة الترتيب.');
+  }
+  if (obj.items.length > 200) {
+    throw new ValidationError('items', 'لا يمكن إعادة ترتيب أكثر من 200 عنصر دفعة واحدة.');
+  }
+  const items = obj.items.map((raw, idx) => {
+    const it = asRecord(raw, `items[${idx}]`);
+    return {
+      id: requireSafeId(it.id, `items[${idx}].id`, 120),
+      sortOrder: requireNonNegativeInteger(it.sortOrder, `items[${idx}].sortOrder`),
+    };
+  });
+  return { items };
+}
+
+export function validateSubcategoryPayload(input: unknown, idOverride?: string): Record<string, unknown> {
+  const obj = asRecord(input);
+  const out: Record<string, unknown> = {};
+  if (idOverride) {
+    out.id = requireSafeId(idOverride, 'id', 120);
+  } else if (obj.id !== undefined && obj.id !== '') {
+    out.id = requireSafeId(obj.id, 'id', 120);
+  }
+  if (!idOverride || obj.name !== undefined) {
+    const name = optionalText(obj.name, 'name', 140) || '';
+    if (!name) throw new ValidationError('name', 'اسم القسم الفرعي مطلوب.');
+    out.name = name;
+  }
+  if (obj.description !== undefined) out.description = optionalText(obj.description, 'description', 500) ?? '';
+  if (!idOverride || obj.categoryId !== undefined) {
+    out.categoryId = requireSafeId(obj.categoryId, 'categoryId', 120);
+  }
+  if (obj.imageUrl !== undefined) out.imageUrl = rejectDataUrlImage(obj.imageUrl, 'imageUrl');
+  if (obj.sortOrder !== undefined) out.sortOrder = requireNonNegativeInteger(obj.sortOrder, 'sortOrder');
+  if (obj.active !== undefined) out.active = requireStrictBoolean(obj.active, 'active');
+  return out;
+}
+
+export function validateBrandPayload(input: unknown, idOverride?: string): Record<string, unknown> {
+  const obj = asRecord(input);
+  const out: Record<string, unknown> = {};
+  if (idOverride) {
+    out.id = requireSafeId(idOverride, 'id', 120);
+  } else if (obj.id !== undefined && obj.id !== '') {
+    out.id = requireSafeId(obj.id, 'id', 120);
+  }
+  if (!idOverride || obj.name !== undefined) {
+    const name = optionalText(obj.name, 'name', 140) || '';
+    if (!name) throw new ValidationError('name', 'اسم العلامة التجارية مطلوب.');
+    out.name = name;
+  }
+  if (obj.description !== undefined) out.description = optionalText(obj.description, 'description', 600) ?? '';
+  if (obj.logoUrl !== undefined) out.logoUrl = rejectDataUrlImage(obj.logoUrl, 'logoUrl');
+  if (obj.coverImageUrl !== undefined) out.coverImageUrl = rejectDataUrlImage(obj.coverImageUrl, 'coverImageUrl');
+  if (obj.sortOrder !== undefined) out.sortOrder = requireNonNegativeInteger(obj.sortOrder, 'sortOrder');
+  if (obj.active !== undefined) out.active = requireStrictBoolean(obj.active, 'active');
+  return out;
+}
+
+export function validateProductRelationPayload(input: unknown, idOverride?: string): Record<string, unknown> {
+  const obj = asRecord(input);
+  const out: Record<string, unknown> = {};
+  if (idOverride) {
+    out.id = requireSafeId(idOverride, 'id', 120);
+  }
+  if (!idOverride) {
+    const productId = requireSafeId(obj.productId, 'productId', 120);
+    const relatedProductId = requireSafeId(obj.relatedProductId, 'relatedProductId', 120);
+    if (productId === relatedProductId) {
+      throw new ValidationError('relatedProductId', 'لا يمكن ربط المنتج بنفسه.');
+    }
+    out.productId = productId;
+    out.relatedProductId = relatedProductId;
+  }
+  if (!idOverride || obj.relationType !== undefined) {
+    const rt = String(obj.relationType ?? '').trim().toLowerCase();
+    if (!ALLOWED_RELATION_TYPES.has(rt)) {
+      throw new ValidationError('relationType', 'نوع العلاقة يجب أن يكون similar أو alternative أو complementary.');
+    }
+    out.relationType = rt;
+  }
+  if (obj.sortOrder !== undefined) out.sortOrder = requireNonNegativeInteger(obj.sortOrder, 'sortOrder');
+  if (obj.active !== undefined) out.active = requireStrictBoolean(obj.active, 'active');
+  return out;
+}
+
+export function validateProductBatchPayload(input: unknown, idOverride?: string): Record<string, unknown> {
+  const obj = asRecord(input);
+  const out: Record<string, unknown> = {};
+  if (idOverride) {
+    out.id = requireSafeId(idOverride, 'id', 120);
+  }
+  if (!idOverride) {
+    out.productId = requireSafeId(obj.productId, 'productId', 120);
+  }
+  if (!idOverride || obj.batchNumber !== undefined) {
+    const bn = optionalText(obj.batchNumber, 'batchNumber', 80) || '';
+    if (!bn) throw new ValidationError('batchNumber', 'رقم التشغيلة مطلوب.');
+    out.batchNumber = bn;
+  }
+  if (!idOverride || obj.quantity !== undefined) {
+    out.quantity = requireNonNegativeInteger(obj.quantity, 'quantity');
+  }
+  if (obj.expiryDate !== undefined) out.expiryDate = optionalText(obj.expiryDate, 'expiryDate', 30) ?? '';
+  if (obj.purchaseDate !== undefined) out.purchaseDate = optionalText(obj.purchaseDate, 'purchaseDate', 30) ?? '';
+  if (obj.supplier !== undefined) out.supplier = optionalText(obj.supplier, 'supplier', 140) ?? '';
+  if (obj.costPrice !== undefined && obj.costPrice !== '' && obj.costPrice !== null) {
+    const cp = parseFiniteNumber(obj.costPrice, 'costPrice');
+    if (cp < 0) throw new ValidationError('costPrice', 'سعر التكلفة يجب أن يكون صفراً أو أكبر.');
+    out.costPrice = Math.round(cp * 100) / 100;
+  }
+  return out;
+}
+

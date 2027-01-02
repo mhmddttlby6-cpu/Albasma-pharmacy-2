@@ -96,8 +96,10 @@ import {
   ProductAudienceFilter,
   ProductInquiry,
   ProductMetaMap,
+  ProductRelation,
   PromoBanner,
   PromoCarouselItem,
+  SubcategoryRecord,
   PromoStripItem,
   PromoStripSettings,
   Promotion,
@@ -204,6 +206,9 @@ interface PharmacyContextValue {
   categoryMeta: CategoryMetaMap;
   productMeta: ProductMetaMap;
   offerMeta: OfferMetaMap;
+  subcategoriesSheet: SubcategoryRecord[];
+  brandsSheet: Brand[];
+  productRelations: ProductRelation[];
   promoStripItems: PromoStripItem[];
   promoStripSettings: PromoStripSettings;
   visualPublished: VisualStorefrontPayload;
@@ -502,6 +507,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       return {};
     }
   });
+  const [subcategoriesSheet, setSubcategoriesSheet] = useState<SubcategoryRecord[]>([]);
+  const [brandsSheet, setBrandsSheet] = useState<Brand[]>([]);
+  const [productRelations, setProductRelations] = useState<ProductRelation[]>([]);
   const [offerMeta, setOfferMeta] = useState<OfferMetaMap>(() => {
     try {
       const raw = window.localStorage.getItem('albasma_offer_meta_v1');
@@ -963,6 +971,30 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       const remoteOffers = Array.isArray(res.data.offers) ? res.data.offers : [];
       const remoteSettings = Array.isArray(res.data.settings) ? res.data.settings : [];
       const remoteMedia = Array.isArray(res.data.media) ? res.data.media : [];
+      const remoteSubcategoriesSheet = Array.isArray(res.data.subcategories)
+        ? res.data.subcategories
+        : [];
+      const remoteBrandsSheetRows = Array.isArray(res.data.brands) ? res.data.brands : [];
+      const remoteProductRelations = Array.isArray(res.data.productRelations)
+        ? res.data.productRelations
+        : [];
+      setSubcategoriesSheet(remoteSubcategoriesSheet);
+      setProductRelations(remoteProductRelations);
+      const mappedBrandsSheet: Brand[] = remoteBrandsSheetRows.map((b) => ({
+        id: String(b.id || '').trim(),
+        name: String(b.name || '').trim(),
+        nameAr: String(b.name || '').trim(),
+        logo: b.logoUrl || '',
+        coverImageUrl: b.coverImageUrl || '',
+        descriptionAr: String(b.description || '').trim(),
+        descriptionEn: String(b.description || '').trim(),
+        sortOrder: Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : 0,
+        featured: false,
+        active: b.active !== false,
+        createdAt: b.createdAt || '',
+        updatedAt: b.updatedAt || '',
+      })).filter((b) => Boolean(b.id && b.name));
+      setBrandsSheet(mappedBrandsSheet);
       const remoteGallery = parseGalleryItemsSetting(remoteSettings);
       const remoteTopNav = parseTopNavItemsSetting(remoteSettings);
       const remoteBrands = parseBrandsSetting(remoteSettings);
@@ -1035,7 +1067,25 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
       }
       setGalleryItems((prev) => resolveSyncedSettingUpdate(remoteGallery, prev));
       setTopNavItems((prev) => resolveSyncedSettingUpdate(remoteTopNav, prev));
-      setBrands((prev) => resolveSyncedSettingUpdate(remoteBrands, prev));
+      setBrands((prev) => {
+        const base = resolveSyncedSettingUpdate(remoteBrands, prev);
+        if (mappedBrandsSheet.length === 0) return base;
+        const sheetById = new Map(mappedBrandsSheet.map((b) => [b.id, b]));
+        const merged = base.map((b) => {
+          const sb = sheetById.get(b.id);
+          if (!sb) return b;
+          sheetById.delete(b.id);
+          return {
+            ...b,
+            coverImageUrl: sb.coverImageUrl || b.coverImageUrl || '',
+            logo: b.logo || sb.logo || '',
+            sortOrder: sb.sortOrder ?? b.sortOrder,
+          };
+        });
+        return [...merged, ...Array.from(sheetById.values())].sort(
+          (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+        );
+      });
       setPromoCarouselItems((prev) => resolveSyncedSettingUpdate(remotePromoCarousel, prev));
       if (remoteStorefront !== null) {
         setStorefrontConfig((prev) => ({
@@ -3037,6 +3087,9 @@ export function PharmacyProvider({children}: {children: React.ReactNode}) {
     categoryMeta,
     productMeta,
     offerMeta,
+    subcategoriesSheet,
+    brandsSheet,
+    productRelations,
     promoStripItems,
     promoStripSettings,
     visualPublished,

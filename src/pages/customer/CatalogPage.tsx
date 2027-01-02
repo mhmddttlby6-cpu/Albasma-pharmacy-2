@@ -7,6 +7,7 @@ import {
   searchAndRankProducts,
   SUGGESTED_SEARCH_QUERIES,
 } from '../../utils/arabicSearch';
+import {searchProductsCatalog} from '../../utils/productSearch';
 import {getStockState} from '../../utils/format';
 import {PRODUCT_AUDIENCE_FILTERS, productMatchesAudienceFilter} from '../../utils/productMeta';
 import {resolveProductPrice} from '../../utils/promotionsEngine';
@@ -22,6 +23,8 @@ export function CatalogPage() {
     shoppingMode,
     products,
     categories,
+    subcategoriesSheet,
+    productMeta,
     brands,
     promotions,
     catalogIntent,
@@ -75,22 +78,71 @@ export function CatalogPage() {
   );
   const activeCategoryObj = activeCategories.find((c) => c.id === selectedCategory);
 
+  const activeCategorySubcategories = useMemo(() => {
+    if (!activeCategoryObj) return [];
+    const byId = new Map<string, {id: string; nameAr: string; nameEn: string}>();
+    for (const sub of activeCategoryObj.subcategories) {
+      if (sub.active === false) continue;
+      byId.set(sub.id, {id: sub.id, nameAr: sub.nameAr, nameEn: sub.nameEn});
+    }
+    const sheetSubs = subcategoriesSheet
+      .filter((s) => s.categoryId === activeCategoryObj.id && s.active !== false)
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    for (const s of sheetSubs) {
+      if (!byId.has(s.id)) {
+        byId.set(s.id, {id: s.id, nameAr: s.name, nameEn: s.name});
+      }
+    }
+    return Array.from(byId.values());
+  }, [activeCategoryObj, subcategoriesSheet]);
+
   const filteredProducts = useMemo(() => {
     const trimmed = search.trim();
     const rankedMap = new Map<string, number>();
 
     let baseList = products.filter((p) => p.active);
     if (trimmed) {
-      const ranked = searchAndRankProducts(products, categories, trimmed, {
+      const activeEnriched = baseList.map((p) => {
+        const m = productMeta[p.id];
+        return {
+          ...p,
+          sku: m?.sku || p.sku,
+          barcode: m?.barcode,
+          manufacturer: m?.manufacturer,
+          activeIngredient: m?.activeIngredient,
+          searchSynonyms: m?.searchSynonyms,
+          tags: [...(p.tags || []), ...(m?.tags || [])],
+        };
+      });
+      const extRanked = searchProductsCatalog(activeEnriched, trimmed, brands);
+      const legacyRanked = searchAndRankProducts(products, categories, trimmed, {
         onlyActive: true,
         shoppingMode: 'all',
       });
-      ranked.forEach((r, idx) => rankedMap.set(r.product.id, idx));
-      baseList = ranked.map((r) => r.product);
+      const byId = new Map(baseList.map((p) => [p.id, p]));
+      const merged: typeof baseList = [];
+      const seenIds = new Set<string>();
+      for (const r of extRanked) {
+        const orig = byId.get(r.id);
+        if (orig && !seenIds.has(orig.id)) {
+          seenIds.add(orig.id);
+          rankedMap.set(orig.id, merged.length);
+          merged.push(orig);
+        }
+      }
+      for (const r of legacyRanked) {
+        if (!seenIds.has(r.product.id)) {
+          seenIds.add(r.product.id);
+          rankedMap.set(r.product.id, merged.length);
+          merged.push(r.product);
+        }
+      }
+      baseList = merged;
     }
 
     const list = baseList.filter((p) => {
-      if (customerAudience && !productMatchesAudienceFilter(p, customerAudience)) {
+      const meta = productMeta[p.id];
+      if (customerAudience && !productMatchesAudienceFilter(p, customerAudience, productMeta)) {
         return false;
       }
       if (audienceFilter === 'mode' && !matchesShoppingMode(p.targetAudience, shoppingMode)) {
@@ -110,10 +162,17 @@ export function CatalogPage() {
       ) {
         return false;
       }
-      if (selectedSubcategory !== 'all' && p.subcategoryId !== selectedSubcategory) return false;
+      if (
+        selectedSubcategory !== 'all' &&
+        p.subcategoryId !== selectedSubcategory &&
+        meta?.subcategoryId !== selectedSubcategory
+      ) {
+        return false;
+      }
       if (
         selectedBrand !== 'all' &&
         p.brandId !== selectedBrand &&
+        meta?.brandId !== selectedBrand &&
         p.brand.toLowerCase() !== selectedBrand.toLowerCase()
       ) {
         return false;
@@ -148,6 +207,8 @@ export function CatalogPage() {
     });
   }, [
     products,
+    productMeta,
+    brands,
     categories,
     search,
     audienceFilter,
@@ -476,7 +537,7 @@ export function CatalogPage() {
           </div>
 
           {/* 3. Compact Subcategory Row when a category is selected */}
-          {activeCategoryObj && activeCategoryObj.subcategories.length > 0 && (
+          {activeCategoryObj && activeCategorySubcategories.length > 0 && (
             <div className="mt-3 pt-2.5 border-t border-[#EFF4F7] flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
               <button
                 type="button"
@@ -492,7 +553,7 @@ export function CatalogPage() {
               >
                 {isRtl ? 'كل الفرعي' : 'All'}
               </button>
-              {activeCategoryObj.subcategories.map((sub) => (
+              {activeCategorySubcategories.map((sub) => (
                 <button
                   key={sub.id}
                   type="button"

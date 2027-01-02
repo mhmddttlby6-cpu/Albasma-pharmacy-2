@@ -3,6 +3,7 @@ import {ArrowDownCircle, ArrowUpCircle, X} from 'lucide-react';
 import {usePharmacy} from '../../context/PharmacyContext';
 import {Product} from '../../types/pharmacy';
 import {getDaysUntilExpiry, getExpiryState, getStockState} from '../../utils/format';
+import {ProductBatchesPanel} from '../../components/admin/ProductBatchesPanel';
 
 type InvFilter = 'all' | 'low' | 'out' | 'soon' | 'expired';
 
@@ -245,6 +246,9 @@ export function AdminInventory() {
           </table>
         </div>
       </section>
+
+      {/* Detailed ProductBatches Google Sheet (admin-only) */}
+      <ProductBatchesPanel />
 
       {/* Stock Adjustment Modal */}
       {modalProduct && (

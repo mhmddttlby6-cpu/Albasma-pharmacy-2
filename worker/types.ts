@@ -97,7 +97,28 @@ export type AppsScriptPostOperation =
   | { section: 'chat'; op: 'verifyCustomerAccount'; payload: { customerId: string; credentialHash: string } }
   | { section: 'chat'; op: 'linkLegacyConversation'; payload: { credentialHash: string; conversationId: string; legacyAccessTokenHash: string } }
   | { section: 'chat'; op: 'adminListCustomers'; payload: Record<string, unknown> }
-  | { section: 'chat'; op: 'adminGetCustomerProfile'; payload: { customerId: string } };
+  | { section: 'chat'; op: 'adminGetCustomerProfile'; payload: { customerId: string } }
+  | { section: 'subcategories'; op: 'list'; payload?: Record<string, never> }
+  | { section: 'subcategories'; op: 'create'; payload: Record<string, unknown> }
+  | { section: 'subcategories'; op: 'update'; payload: Record<string, unknown> }
+  | { section: 'subcategories'; op: 'setActive'; payload: { id: string; active: boolean } }
+  | { section: 'subcategories'; op: 'archive'; payload: { id: string } }
+  | { section: 'subcategories'; op: 'reorder'; payload: { items: Array<{ id: string; sortOrder: number }> } }
+  | { section: 'brands'; op: 'list'; payload?: Record<string, never> }
+  | { section: 'brands'; op: 'create'; payload: Record<string, unknown> }
+  | { section: 'brands'; op: 'update'; payload: Record<string, unknown> }
+  | { section: 'brands'; op: 'setActive'; payload: { id: string; active: boolean } }
+  | { section: 'brands'; op: 'archive'; payload: { id: string } }
+  | { section: 'brands'; op: 'reorder'; payload: { items: Array<{ id: string; sortOrder: number }> } }
+  | { section: 'productrelations'; op: 'list'; payload?: { productId?: string } }
+  | { section: 'productrelations'; op: 'create'; payload: Record<string, unknown> }
+  | { section: 'productrelations'; op: 'update'; payload: Record<string, unknown> }
+  | { section: 'productrelations'; op: 'delete'; payload: { id: string } }
+  | { section: 'productrelations'; op: 'reorder'; payload: { items: Array<{ id: string; sortOrder: number }> } }
+  | { section: 'productbatches'; op: 'list'; payload?: { productId?: string } }
+  | { section: 'productbatches'; op: 'create'; payload: Record<string, unknown> }
+  | { section: 'productbatches'; op: 'update'; payload: Record<string, unknown> }
+  | { section: 'productbatches'; op: 'syncProductStock'; payload: { productId: string } };
 
 export interface AppsScriptErrorBody {
   ok: false;

@@ -3,6 +3,12 @@ import {Cloud, CloudOff, Edit2, Eye, EyeOff, Plus, Star, Trash2, Upload, X} from
 import {usePharmacy} from '../../context/PharmacyContext';
 import {Brand} from '../../types/pharmacy';
 import {ConfirmModal} from '../../components/Shared';
+import {
+  archiveAdminBrandSheet,
+  createAdminBrandSheet,
+  listAdminBrandsSheet,
+  updateAdminBrandSheet,
+} from '../../services/adminApi';
 
 export function AdminBrands() {
   const {
@@ -22,7 +28,9 @@ export function AdminBrands() {
   const [editing, setEditing] = useState<Brand | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Brand | null>(null);
+  const [syncingSheet, setSyncingSheet] = useState(false);
 
   const countProducts = (brand: Brand) => {
     const enName = brand.name.trim().toLowerCase();
@@ -41,8 +49,10 @@ export function AdminBrands() {
       name: '',
       nameAr: '',
       logo: '',
+      coverImageUrl: '',
       descriptionAr: '',
       descriptionEn: '',
+      sortOrder: brands.length + 1,
       featured: false,
       active: true,
     });
@@ -94,6 +104,103 @@ export function AdminBrands() {
     reader.readAsDataURL(file);
   };
 
+  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editing) return;
+    if (adminAuth.status === 'authenticated') {
+      setUploadingCover(true);
+      const uploaded = await uploadMediaAsset({
+        file,
+        entityType: 'banner',
+        entityId: `brand-cover-${editing.id}`,
+        sortOrder: 1,
+      });
+      setUploadingCover(false);
+      if (uploaded?.imageUrl) {
+        setEditing((prev) => (prev ? {...prev, coverImageUrl: uploaded.imageUrl} : null));
+      }
+      return;
+    }
+    notify('سجّل الدخول كمشرف لرفع صورة الغلاف إلى Google Drive.', 'warning');
+  };
+
+  const syncBrandToSheet = async (brand: Brand) => {
+    if (adminAuth.status !== 'authenticated') return;
+    try {
+      const safeLogo = brand.logo && !brand.logo.startsWith('data:') ? brand.logo : '';
+      const safeCover =
+        brand.coverImageUrl && !brand.coverImageUrl.startsWith('data:') ? brand.coverImageUrl : '';
+      const listRes = await listAdminBrandsSheet();
+      const exists = listRes.ok && Array.isArray(listRes.data) && listRes.data.some((b) => b.id === brand.id);
+      if (exists) {
+        await updateAdminBrandSheet(brand.id, {
+          name: brand.nameAr || brand.name,
+          description: brand.descriptionAr || brand.descriptionEn || '',
+          logoUrl: safeLogo,
+          coverImageUrl: safeCover,
+          sortOrder: brand.sortOrder ?? 0,
+          active: brand.active !== false,
+        });
+      } else {
+        await createAdminBrandSheet({
+          id: brand.id,
+          name: brand.nameAr || brand.name,
+          description: brand.descriptionAr || brand.descriptionEn || '',
+          logoUrl: safeLogo,
+          coverImageUrl: safeCover,
+          sortOrder: brand.sortOrder ?? 0,
+          active: brand.active !== false,
+        });
+      }
+    } catch {
+      // Settings.brands remains primary backward-compatible store; ignore additive sheet sync errors silently
+    }
+  };
+
+  const handleSyncAllBrands = async () => {
+    if (adminAuth.status !== 'authenticated' || brands.length === 0) return;
+    setSyncingSheet(true);
+    try {
+      const listRes = await listAdminBrandsSheet();
+      const existingIds = new Set(
+        listRes.ok && Array.isArray(listRes.data) ? listRes.data.map((b) => b.id) : [],
+      );
+      let count = 0;
+      for (const brand of brands) {
+        const safeLogo = brand.logo && !brand.logo.startsWith('data:') ? brand.logo : '';
+        const safeCover =
+          brand.coverImageUrl && !brand.coverImageUrl.startsWith('data:') ? brand.coverImageUrl : '';
+        if (existingIds.has(brand.id)) {
+          await updateAdminBrandSheet(brand.id, {
+            name: brand.nameAr || brand.name,
+            description: brand.descriptionAr || brand.descriptionEn || '',
+            logoUrl: safeLogo,
+            coverImageUrl: safeCover,
+            sortOrder: brand.sortOrder ?? 0,
+            active: brand.active !== false,
+          });
+        } else {
+          await createAdminBrandSheet({
+            id: brand.id,
+            name: brand.nameAr || brand.name,
+            description: brand.descriptionAr || brand.descriptionEn || '',
+            logoUrl: safeLogo,
+            coverImageUrl: safeCover,
+            sortOrder: brand.sortOrder ?? 0,
+            active: brand.active !== false,
+          });
+        }
+        count += 1;
+      }
+      notify(`تمت مزامنة ${count} علامة تجارية مع ورقة Brands بنجاح.`, 'success');
+    } catch {
+      notify('تعذّرت مزامنة العلامات التجارية مع ورقة Brands.', 'warning');
+    } finally {
+      setSyncingSheet(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
@@ -103,14 +210,18 @@ export function AdminBrands() {
     }
     setSaving(true);
     try {
-      const ok = await saveBrand({
+      const payload: Brand = {
         ...editing,
         name: editing.name.trim() || editing.nameAr.trim(),
         nameAr: editing.nameAr.trim() || editing.name.trim(),
+        coverImageUrl: (editing.coverImageUrl || '').trim(),
+        sortOrder: Math.max(0, Math.floor(Number(editing.sortOrder) || 0)),
         descriptionAr: editing.descriptionAr.trim(),
         descriptionEn: editing.descriptionEn.trim(),
-      });
+      };
+      const ok = await saveBrand(payload);
       if (ok) {
+        await syncBrandToSheet(payload);
         setEditing(null);
       }
     } finally {
@@ -134,14 +245,27 @@ export function AdminBrands() {
               : 'Manage brands directory, upload logos, and feature brands on the home page.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNew}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold btn-press whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{isRtl ? 'إضافة علامة تجارية' : 'Add Brand'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {adminAuth.status === 'authenticated' && brands.length > 0 && (
+            <button
+              type="button"
+              disabled={syncingSheet}
+              onClick={() => void handleSyncAllBrands()}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#EAF6F2] hover:bg-[#D5ECE4] text-[#1E6652] text-xs font-bold whitespace-nowrap disabled:opacity-60"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>{syncingSheet ? 'جاري المزامنة...' : 'مزامنة مع ورقة Brands'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openNew}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D6F8A] hover:bg-[#175A70] text-white text-sm font-semibold btn-press whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isRtl ? 'إضافة علامة تجارية' : 'Add Brand'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Sync status banner */}
@@ -423,14 +547,55 @@ export function AdminBrands() {
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#354B5C] mb-1">وصف مختصر (عربي)</label>
-                <textarea
-                  rows={2}
-                  value={editing.descriptionAr}
-                  onChange={(e) => setEditing({...editing, descriptionAr: e.target.value})}
-                  className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm"
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#354B5C]">صورة الغلاف (Cover Image — اختياري)</label>
+                  <label
+                    className={`inline-flex items-center gap-1 text-xs font-medium text-[#1D6F8A] hover:underline ${
+                      uploadingCover ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingCover ? 'جاري الرفع...' : 'رفع غلاف'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={uploadingCover}
+                      onChange={(e) => void handleCoverUpload(e)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={editing.coverImageUrl && !editing.coverImageUrl.startsWith('data:') ? editing.coverImageUrl : ''}
+                  onChange={(e) => setEditing({...editing, coverImageUrl: e.target.value})}
+                  placeholder="https://example.com/brand-banner.jpg"
+                  className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] bg-[#F7FAFC] text-xs focus:border-[#1D6F8A] focus:bg-white focus:outline-none"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#354B5C] mb-1">وصف مختصر (عربي)</label>
+                  <textarea
+                    rows={2}
+                    value={editing.descriptionAr}
+                    onChange={(e) => setEditing({...editing, descriptionAr: e.target.value})}
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#354B5C] mb-1">الترتيب</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editing.sortOrder ?? 0}
+                    onChange={(e) => setEditing({...editing, sortOrder: Number(e.target.value) || 0})}
+                    className="w-full px-3 py-2 rounded-lg border border-[#DCE7EE] text-sm tabular-nums"
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-5 text-sm text-[#354B5C]">
@@ -483,7 +648,12 @@ export function AdminBrands() {
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) void deleteBrand(deleteTarget.id);
+          if (deleteTarget) {
+            void deleteBrand(deleteTarget.id);
+            if (adminAuth.status === 'authenticated') {
+              void archiveAdminBrandSheet(deleteTarget.id).catch(() => {});
+            }
+          }
           setDeleteTarget(null);
         }}
       />

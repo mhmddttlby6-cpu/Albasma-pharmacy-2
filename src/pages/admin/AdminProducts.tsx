@@ -7,6 +7,7 @@ import {
   EyeOff,
   Plus,
   Search,
+  SlidersHorizontal,
   Star,
   Trash2,
   Upload,
@@ -17,9 +18,11 @@ import {IMAGE_PRESETS} from '../../data/seedData';
 import {Product, ProductAudienceFilter, TargetAudience} from '../../types/pharmacy';
 import {AUDIENCE_LABELS} from '../../utils/arabicSearch';
 import {getProductMeta, PRODUCT_AUDIENCE_FILTERS} from '../../utils/productMeta';
+import {searchProductsCatalog} from '../../utils/productSearch';
 import {LOCAL_ONLY_PRODUCT_FIELDS} from '../../services/adminApi';
 import {formatCurrency, getStockState} from '../../utils/format';
 import {ConfirmModal, ProductImage} from '../../components/Shared';
+import {ProductEditorDrawer} from '../../components/admin/ProductEditorDrawer';
 
 interface ProductFormState {
   id?: string;
@@ -87,18 +90,30 @@ export function AdminProducts() {
   const [saving, setSaving] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [advancedProduct, setAdvancedProduct] = useState<Product | null>(null);
   const [imageUrlInput, setImageUrlInput] = useState('');
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return products.filter((p) => {
-      if (categoryFilter !== 'all' && p.categoryId !== categoryFilter) return false;
-      if (q) {
-        return `${p.nameAr} ${p.nameEn} ${p.brand} ${p.sku} ${p.batchNumber}`.toLowerCase().includes(q);
-      }
-      return true;
+    const byCat =
+      categoryFilter === 'all'
+        ? products
+        : products.filter((p) => p.categoryId === categoryFilter);
+    const q = search.trim();
+    if (!q) return byCat;
+    const enriched = byCat.map((p) => {
+      const m = productMeta[p.id];
+      return {
+        ...p,
+        sku: m?.sku || p.sku,
+        barcode: m?.barcode,
+        manufacturer: m?.manufacturer,
+        activeIngredient: m?.activeIngredient,
+        searchSynonyms: m?.searchSynonyms,
+        tags: [...(p.tags || []), ...(m?.tags || [])],
+      };
     });
-  }, [products, search, categoryFilter]);
+    return searchProductsCatalog(enriched, q, brands);
+  }, [products, search, categoryFilter, productMeta, brands]);
 
   const openNewModal = () => {
     const defaultCat = categories[0];
@@ -422,9 +437,11 @@ export function AdminProducts() {
       await saveProductMeta({
         ...productMeta,
         [editing.id]: {
+          ...(productMeta[editing.id] || {}),
           audiences: editing.audiences,
           priceVisible: editing.priceVisible,
           deliveryEligible: editing.deliveryEligible,
+          deliveryAvailable: editing.deliveryEligible,
           giftPointsEnabled: editing.giftPointsEnabled,
           giftPointsValue: gpValue,
         },
@@ -470,7 +487,11 @@ export function AdminProducts() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={isRtl ? 'ابحث باسم المنتج أو العلامة أو SKU...' : 'Search name, brand, or SKU...'}
+            placeholder={
+              isRtl
+                ? 'ابحث بالاسم أو العلامة أو SKU أو الباركود أو المادة الفعّالة...'
+                : 'Search name, brand, SKU, barcode, or active ingredient...'
+            }
             className="w-full py-2.5 px-2.5 text-sm bg-transparent focus:outline-none"
           />
         </div>
@@ -572,6 +593,16 @@ export function AdminProducts() {
                     </td>
                     <td className="px-4 py-3 text-end whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAdvancedProduct(p)}
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold text-[#1E6652] bg-[#EAF6F2] hover:bg-[#D5ECE4]"
+                          title={isRtl ? 'المحرر المتقدم (11 قسماً)' : 'Advanced 11-Section Editor'}
+                          aria-label="المحرر المتقدم"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span className="hidden xl:inline">{isRtl ? 'متقدم' : 'Full'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditModal(p)}
@@ -1309,6 +1340,13 @@ export function AdminProducts() {
           setDeleteTarget(null);
         }}
       />
+
+      {advancedProduct && (
+        <ProductEditorDrawer
+          product={advancedProduct}
+          onClose={() => setAdvancedProduct(null)}
+        />
+      )}
     </div>
   );
 }

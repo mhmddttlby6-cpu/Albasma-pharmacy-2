@@ -36,8 +36,40 @@ export interface ProductMetaEntry {
   audiences?: ProductAudienceFilter[];
   priceVisible?: boolean;
   deliveryEligible?: boolean;
+  deliveryAvailable?: boolean;
   giftPointsEnabled?: boolean;
   giftPointsValue?: number;
+  // Extended basic information
+  shortDescriptionAr?: string;
+  shortDescriptionEn?: string;
+  detailedDescriptionAr?: string;
+  detailedDescriptionEn?: string;
+  subcategoryId?: string;
+  brandId?: string;
+  barcode?: string;
+  sku?: string;
+  manufacturer?: string;
+  countryOfOrigin?: string;
+  // Pharmaceutical information (admin-entered only, never fabricated)
+  activeIngredient?: string;
+  strength?: string;
+  dosageForm?: string;
+  packageSize?: string;
+  prescriptionRequired?: boolean;
+  storageInstructions?: string;
+  usageInstructions?: string;
+  warnings?: string;
+  // Search, media, pricing & visibility metadata
+  searchSynonyms?: string[];
+  tags?: string[];
+  extraImages?: string[];
+  videoUrl?: string;
+  previousPrice?: number;
+  discountPrice?: number;
+  discountStartDate?: string;
+  discountEndDate?: string;
+  featured?: boolean;
+  isNewArrival?: boolean;
 }
 
 export type ProductMetaMap = Record<string, ProductMetaEntry>;
@@ -83,10 +115,51 @@ export interface Brand {
   name: string;
   nameAr: string;
   logo?: string;
+  coverImageUrl?: string;
   descriptionAr: string;
   descriptionEn: string;
+  sortOrder?: number;
   featured: boolean;
   active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SubcategoryRecord {
+  id: string;
+  name: string;
+  description: string;
+  categoryId: string;
+  imageUrl: string;
+  sortOrder: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProductRelationType = 'similar' | 'alternative' | 'complementary';
+
+export interface ProductRelation {
+  id: string;
+  productId: string;
+  relatedProductId: string;
+  relationType: ProductRelationType;
+  sortOrder: number;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ProductBatch {
+  id: string;
+  productId: string;
+  batchNumber: string;
+  quantity: number;
+  expiryDate: string;
+  purchaseDate: string;
+  supplier: string;
+  costPrice: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Product {
